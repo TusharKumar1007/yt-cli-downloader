@@ -1,5 +1,8 @@
 # 🎬 YouTube Media Downloader CLI
 
+**Official Repository:** Maintained by [Tushar Kumar](https://github.com/TusharKumar1007)  
+**Project URL:** [TusharKumar1007/yt-cli-downloader](https://github.com/TusharKumar1007/yt-cli-downloader)
+
 
 
 A command-line YouTube video/audio downloader built with `pytubefix`, `ffmpeg`, and `colorama`. Supports single videos, playlists, audio-only downloads, and more — all with interactive prompts.
@@ -155,7 +158,3 @@ pytubefix
 ffmpeg-python
 
 colorama
-
-
-# If you only want the app,there is a google drive link, download the Dragon.zip, extract it, run Dragon.exe.
-I update the app every month so there is no issue. Complete App Exe file --> https://drive.google.com/drive/folders/18mim94kirQuN-BGICr5J94y7tOoDG9mw?usp=sharing
