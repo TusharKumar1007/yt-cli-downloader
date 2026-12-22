@@ -85,11 +85,11 @@ def fetch_playlist_urls(playlist_url: str) -> list[str]:
 
 
 def convert_mp4_to_mp3(file_path: str, output_name: str, high_quality: bool, output_dir: str) -> str:
-    return core_convert(file_path, output_name, high_quality, output_dir)
+    return core_convert(file_path, output_name, high_quality, output_dir, _ctx())
 
 
 def uptune_mp3(file_path: str, output_dir: str) -> str:
-    return core_uptune(file_path, output_dir)
+    return core_uptune(file_path, output_dir, _ctx())
 
 
 def download_hls(hls_url: str, file_name: str, output_dir: str) -> str:

@@ -97,9 +97,12 @@ def convert_mp4_to_mp3(
     output_name: str = "",
     high_quality: bool = False,
     output_dir: str | None = None,
+    ctx: JobContext | None = None,
 ) -> str:
     if not file_path or not Path(file_path).is_file():
         raise DragonError("No file selected.")
+    if ctx:
+        ctx.check()
     out_dir = output_dir or str(default_output_dir())
     stem = output_name.strip() or Path(file_path).stem
     if stem.lower().endswith(".mp3"):
@@ -110,26 +113,32 @@ def convert_mp4_to_mp3(
     kwargs = {"format": "mp3", "acodec": "libmp3lame"}
     if high_quality:
         kwargs["audio_bitrate"] = "320k"
-    (
-        ffmpeg.input(file_path)
-        .output(dest, **kwargs)
-        .overwrite_output()
-        .run(cmd=get_ffmpeg_path(), quiet=True)
-    )
+    if ctx:
+        ctx.emit(f"Converting {Path(file_path).name} to MP3…")
+    stream = ffmpeg.input(file_path).output(dest, **kwargs).overwrite_output()
+    _run_ffmpeg(stream, cmd=get_ffmpeg_path(), ctx=ctx, output_path=dest)
     return dest
 
 
-def uptune_mp3(file_path: str, output_dir: str | None = None) -> str:
+def uptune_mp3(
+    file_path: str,
+    output_dir: str | None = None,
+    ctx: JobContext | None = None,
+) -> str:
     if not file_path or not Path(file_path).is_file():
         raise DragonError("Please select a file.")
+    if ctx:
+        ctx.check()
     out_dir = output_dir or str(default_output_dir())
     dest = str(Path(out_dir) / f"{Path(file_path).stem}_192kbps.mp3")
-    (
+    if ctx:
+        ctx.emit(f"Re-encoding {Path(file_path).name} to 192 kbps…")
+    stream = (
         ffmpeg.input(file_path)
         .output(dest, audio_bitrate="192k", acodec="libmp3lame")
         .overwrite_output()
-        .run(cmd=get_ffmpeg_path(), quiet=True)
     )
+    _run_ffmpeg(stream, cmd=get_ffmpeg_path(), ctx=ctx, output_path=dest)
     return dest
 
 
@@ -139,14 +148,13 @@ def download_hls(hls_url: str, file_name: str, output_dir: str | None = None, ct
         raise DragonError("Enter a valid file name.")
     dest = str(Path(output_dir or default_output_dir()) / f"{name}.mp4")
     if ctx:
+        ctx.check()
         ctx.emit(f"Downloading {name}...")
+    stream = ffmpeg.input(hls_url).output(dest, c="copy").overwrite_output()
     try:
-        (
-            ffmpeg.input(hls_url)
-            .output(dest, c="copy")
-            .overwrite_output()
-            .run(cmd=get_ffmpeg_path(), quiet=True)
-        )
+        _run_ffmpeg(stream, cmd=get_ffmpeg_path(), ctx=ctx, output_path=dest)
+    except CancelledError:
+        raise
     except ffmpeg.Error as exc:
         logger.error("HLS ffmpeg error: %s", exc)
         raise DragonError("Invalid Url...") from exc

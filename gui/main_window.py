@@ -299,7 +299,7 @@ class MainWindow(QMainWindow):
     def _append_log(self, text: str) -> None:
         self.log.appendPlainText(text)
         self.statusBar().showMessage(text[:120])
-        if text.startswith("Downloading "):
+        if text.startswith(("Downloading ", "Merging ", "Converting ", "Re-encoding ", "Reading playlist")):
             self.result_label.setText(text)
 
     def _task_buttons(self) -> list[QPushButton]:
@@ -370,6 +370,8 @@ class MainWindow(QMainWindow):
             if was_cancelled or j.cancel_event.is_set():
                 self._refresh_temp_log()
                 self.statusBar().showMessage("Cancelled.")
+            else:
+                self.statusBar().showMessage("Ready")
 
         job.signals.log.connect(self._append_log)
         job.signals.finished.connect(ok)

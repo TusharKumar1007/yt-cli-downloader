@@ -176,6 +176,37 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(any("Skipped 2/3" in m for m in logs))
         self.assertTrue(any("Summary: 2 downloaded, 1 skipped/failed." in m for m in logs))
 
+    def test_progress_reports_speed_and_eta(self):
+        from core.progress import JobContext, pytube_progress
+
+        reports = []
+        cb = pytube_progress(JobContext(progress=lambda d, t, e: reports.append((d, t, e))))
+        stream = MagicMock(filesize=10_000_000)
+        with patch("core.progress.time.monotonic", side_effect=[100.0, 102.0]):
+            cb(stream, b"x", 10_000_000)
+            cb(stream, b"x", 6_000_000)
+        self.assertIn("MB left", reports[0][2])
+        self.assertIn("2.00 MB/s", reports[1][2])
+        self.assertIn("3s left", reports[1][2])
+
+    def test_convert_and_uptune_route_through_run_ffmpeg_with_ctx(self):
+        import threading
+        from core.ffmpeg_ops import convert_mp4_to_mp3, uptune_mp3
+        from core.progress import JobContext
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_mp4 = Path(tmp) / "clip.mp4"
+            src_mp4.write_bytes(b"mp4")
+            src_mp3 = Path(tmp) / "song.mp3"
+            src_mp3.write_bytes(b"mp3")
+            ctx = JobContext(cancel=threading.Event())
+            with patch("core.ffmpeg_ops._run_ffmpeg") as mock_run:
+                convert_mp4_to_mp3(str(src_mp4), "out", False, tmp, ctx=ctx)
+                uptune_mp3(str(src_mp3), tmp, ctx=ctx)
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertIs(mock_run.call_args_list[0].kwargs["ctx"], ctx)
+            self.assertIs(mock_run.call_args_list[1].kwargs["ctx"], ctx)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -139,13 +139,13 @@ def _save_audio(stream_audio, output_path: str, yt_title: str, ctx: JobContext) 
     import ffmpeg
 
     ctx.check()
-    ctx.emit("DO NOT PANIC IF IT LOOKS STUCK")
     source_ext = stream_audio.mime_type.split("/")[-1]
     temp_file = os.path.join(output_path, f"{yt_title}_temp.{source_ext}")
     final_file = os.path.join(output_path, f"{yt_title}.mp3")
     try:
         stream_audio.download(output_path=output_path, filename=os.path.basename(temp_file))
         ctx.check()
+        ctx.emit(f"Converting {yt_title} to MP3 (192 kbps)…")
         stream = (
             ffmpeg.input(temp_file)
             .output(final_file, format="mp3", audio_bitrate="192k")
@@ -257,6 +257,7 @@ def download_video_fast(
             ctx.check()
             audio_stream.download(output_path=out, filename=f"{title}.mp3")
             ctx.check()
+            ctx.emit(f"Merging {title}…")
             combine_video_audio(video_file, audio_file, out, ctx=ctx)
             delete_files_with_name(out, title)
             append_temp_link(Path(temp_path), title, video_url)
@@ -328,6 +329,7 @@ def download_video_more_res(
             ctx.check()
             audio_stream.download(output_path=out, filename=f"{title}.mp3")
             ctx.check()
+            ctx.emit(f"Merging {title}…")
             combine_video_audio(str(Path(out) / f"{title}.mp4"), str(Path(out) / f"{title}.mp3"), out, ctx=ctx)
             delete_files_with_name(out, title)
             append_temp_link(Path(temp_path), title, video_url)
