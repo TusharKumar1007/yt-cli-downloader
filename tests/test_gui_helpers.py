@@ -1,6 +1,9 @@
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -16,6 +19,92 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(app_data_dir().is_dir())
         self.assertIsInstance(get_ffmpeg_path(), str)
         self.assertTrue(resource_path("assets", "dragon.ico").is_file())
+
+
+class UiPolishTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _make_window(self, tmp_dir: str):
+        from gui.main_window import MainWindow
+
+        tmp = Path(tmp_dir)
+        out_dir = tmp / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        links = tmp / "ytlinks.txt"
+        links.write_text("", encoding="utf-8")
+        temp_log = tmp / "temp_links.txt"
+        temp_log.write_text("", encoding="utf-8")
+        patches = [
+            patch("gui.main_window.last_output_dir", return_value=str(out_dir)),
+            patch("gui.main_window.save_output_dir"),
+            patch("gui.main_window.save_geometry"),
+            patch("gui.main_window.load_geometry", return_value=None),
+            patch("gui.main_window.temp_links_file", return_value=temp_log),
+            patch("gui.pages.last_links_file", return_value=str(links)),
+            patch("gui.pages.save_links_file"),
+        ]
+        for p in patches:
+            p.start()
+        return MainWindow(), patches
+
+    def test_contextual_control_states_and_themes(self):
+        from gui.theme import apply_theme
+
+        with tempfile.TemporaryDirectory() as tmp:
+            window, patches = self._make_window(tmp)
+            try:
+                # SinglePage play-after only enabled in High Quality mode
+                self.assertFalse(window.single.open_after.isEnabled())
+                window.single.more.setChecked(True)
+                self.assertTrue(window.single.open_after.isEnabled())
+
+                # PlaylistPage resolution combo only enabled for Video
+                self.assertFalse(window.playlist.resolution.isEnabled())
+                window.playlist.as_video.setChecked(True)
+                self.assertTrue(window.playlist.resolution.isEnabled())
+
+                # BatchPage toggles resolution vs audio default
+                self.assertTrue(window.batch.resolution.isEnabled())
+                self.assertFalse(window.batch.audio_default.isEnabled())
+                window.batch.as_audio.setChecked(True)
+                self.assertFalse(window.batch.resolution.isEnabled())
+                self.assertTrue(window.batch.audio_default.isEnabled())
+
+                # AudioPage disables manual quality controls when default is checked
+                self.assertTrue(window.audio.qualities.isEnabled())
+                window.audio.use_default.setChecked(True)
+                self.assertFalse(window.audio.qualities.isEnabled())
+                self.assertFalse(window.audio.fetch_btn.isEnabled())
+
+                # Result buttons disabled initially, enabled after valid result
+                self.assertFalse(window.copy_btn.isEnabled())
+                self.assertFalse(window.open_btn.isEnabled())
+                fake_file = Path(tmp) / "done.mp4"
+                fake_file.write_bytes(b"ok")
+                window._show_result(str(fake_file), "Done")
+                self.assertTrue(window.copy_btn.isEnabled())
+                self.assertTrue(window.open_btn.isEnabled())
+
+                # Log toggle hides and shows log cleanly
+                window._toggle_log()
+                self.assertTrue(window.log.isHidden())
+                self.assertEqual(window.toggle_log_btn.text(), "Show log")
+                window._toggle_log()
+                self.assertFalse(window.log.isHidden())
+                self.assertEqual(window.toggle_log_btn.text(), "Hide log")
+
+                # Both themes apply without error
+                apply_theme(self.app, "light")
+                apply_theme(self.app, "dark")
+            finally:
+                window.close()
+                for p in patches:
+                    p.stop()
 
 
 if __name__ == "__main__":

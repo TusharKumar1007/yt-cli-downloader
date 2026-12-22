@@ -7,6 +7,7 @@ from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -95,28 +96,64 @@ class MainWindow(QMainWindow):
 
         root = QWidget()
         self.setCentralWidget(root)
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(12, 12, 12, 12)
-        outer.setSpacing(10)
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        header = QHBoxLayout()
-        self.output_row = PathRow("Output folder")
-        self.output_row.set_path(last_output_dir())
-        self.output_row.edit.setToolTip("Default is your Downloads folder, same as the CLI.")
-        header.addWidget(self.output_row, stretch=1)
-        outer.addLayout(header)
+        sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(196)
+        side_layout = QVBoxLayout(sidebar)
+        side_layout.setContentsMargins(8, 14, 8, 10)
+        side_layout.setSpacing(8)
 
-        split = QSplitter()
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(8, 0, 8, 6)
+        brand_row.setSpacing(8)
+        if ico.is_file():
+            icon_lbl = QLabel()
+            icon_lbl.setPixmap(QIcon(str(ico)).pixmap(28, 28))
+            brand_row.addWidget(icon_lbl)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
+        brand_title = QLabel(APP_NAME)
+        brand_title.setObjectName("brandTitle")
+        brand_ver = QLabel(f"v{APP_VERSION}")
+        brand_ver.setObjectName("brandVersion")
+        brand_text.addWidget(brand_title)
+        brand_text.addWidget(brand_ver)
+        brand_row.addLayout(brand_text)
+        brand_row.addStretch()
+        side_layout.addLayout(brand_row)
+
         self.nav = QListWidget()
-        self.nav.setFixedWidth(180)
+        self.nav.setObjectName("navList")
         for name in NAV:
             QListWidgetItem(name, self.nav)
         self.nav.setCurrentRow(0)
-        split.addWidget(self.nav)
+        side_layout.addWidget(self.nav, stretch=1)
+        outer.addWidget(sidebar)
 
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(16, 14, 16, 12)
+        content_layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self.output_row = PathRow("Output folder")
+        self.output_row.set_path(last_output_dir())
+        self.output_row.edit.setToolTip("Folder where downloaded videos and audio files are saved")
+        self.open_folder_btn = QPushButton("Open folder")
+        self.open_folder_btn.setObjectName("secondary")
+        self.open_folder_btn.setToolTip("Open the output folder in File Explorer")
+        header.addWidget(self.output_row, stretch=1)
+        header.addWidget(self.open_folder_btn)
+        content_layout.addLayout(header)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.setChildrenCollapsible(False)
+
         self.stack = QStackedWidget()
         self.single = SinglePage()
         self.batch = BatchPage()
@@ -135,29 +172,63 @@ class MainWindow(QMainWindow):
             self.settings_page,
         ):
             self.stack.addWidget(page)
-        right_layout.addWidget(self.stack, stretch=3)
+        split.addWidget(self.stack)
+
+        log_wrap = QWidget()
+        log_layout = QVBoxLayout(log_wrap)
+        log_layout.setContentsMargins(0, 4, 0, 0)
+        log_layout.setSpacing(4)
+        log_bar = QHBoxLayout()
+        log_title = QLabel("Activity log")
+        log_title.setProperty("role", "hint")
+        self.toggle_log_btn = QPushButton("Hide log")
+        self.toggle_log_btn.setObjectName("secondary")
+        self.clear_log_btn = QPushButton("Clear")
+        self.clear_log_btn.setObjectName("secondary")
+        self.save_btn = QPushButton("Export log")
+        self.save_btn.setObjectName("secondary")
+        log_bar.addWidget(log_title)
+        log_bar.addStretch()
+        log_bar.addWidget(self.clear_log_btn)
+        log_bar.addWidget(self.save_btn)
+        log_bar.addWidget(self.toggle_log_btn)
+        log_layout.addLayout(log_bar)
 
         self.log = QPlainTextEdit()
+        self.log.setObjectName("logView")
         self.log.setReadOnly(True)
-        self.log.setPlaceholderText("Live log")
-        right_layout.addWidget(self.log, stretch=2)
+        self.log.setPlaceholderText("Activity and download status messages appear here")
+        self.log.setMinimumHeight(90)
+        log_layout.addWidget(self.log, stretch=1)
+        split.addWidget(log_wrap)
+        split.setStretchFactor(0, 4)
+        split.setStretchFactor(1, 1)
+        content_layout.addWidget(split, stretch=1)
+
+        footer = QFrame()
+        footer.setObjectName("footerCard")
+        footer_layout = QVBoxLayout(footer)
+        footer_layout.setContentsMargins(12, 10, 12, 10)
+        footer_layout.setSpacing(8)
 
         result_row = QHBoxLayout()
-        self.result_label = QLabel("No result yet")
+        result_row.setSpacing(8)
+        self.result_label = QLabel("No completed download yet")
+        self.result_label.setProperty("role", "result")
         self.result_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         result_row.addWidget(self.result_label, stretch=1)
         self.copy_btn = QPushButton("Copy path")
         self.copy_btn.setObjectName("secondary")
-        self.save_btn = QPushButton("Export log")
-        self.save_btn.setObjectName("secondary")
+        self.copy_btn.setEnabled(False)
         self.open_btn = QPushButton("Open file")
         self.open_btn.setObjectName("secondary")
+        self.open_btn.setEnabled(False)
         result_row.addWidget(self.copy_btn)
-        result_row.addWidget(self.save_btn)
         result_row.addWidget(self.open_btn)
-        right_layout.addLayout(result_row)
+        footer_layout.addLayout(result_row)
 
         progress_row = QHBoxLayout()
+        progress_row.setSpacing(8)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
@@ -166,16 +237,16 @@ class MainWindow(QMainWindow):
         self.cancel_btn.setEnabled(False)
         progress_row.addWidget(self.progress, stretch=1)
         progress_row.addWidget(self.cancel_btn)
-        right_layout.addLayout(progress_row)
+        footer_layout.addLayout(progress_row)
 
-        split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        outer.addWidget(split, stretch=1)
+        content_layout.addWidget(footer)
+        outer.addWidget(content, stretch=1)
 
         status = QStatusBar()
         self.setStatusBar(status)
         status.showMessage("Ready")
 
+        self.setMinimumSize(940, 660)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self._connect()
         self._load_batch_file()
@@ -196,17 +267,21 @@ class MainWindow(QMainWindow):
     def _connect(self) -> None:
         self.single.fetch_btn.clicked.connect(self._fetch_single_res)
         self.single.download_btn.clicked.connect(self._download_single)
+        self.single.url.returnPressed.connect(self._fetch_single_res)
         self.batch.load_btn.clicked.connect(self._load_batch_file)
         self.batch.save_btn.clicked.connect(self._save_batch_file)
         self.batch.clear_btn.clicked.connect(self._clear_batch_file)
         self.batch.download_btn.clicked.connect(self._download_batch)
         self.playlist.download_btn.clicked.connect(self._download_playlist)
+        self.playlist.url.returnPressed.connect(self._download_playlist)
         self.audio.fetch_btn.clicked.connect(self._fetch_audio)
         self.audio.download_btn.clicked.connect(self._download_audio)
+        self.audio.url.returnPressed.connect(self._fetch_audio)
         self.convert.convert_btn.clicked.connect(self._convert)
         self.tools.hls_btn.clicked.connect(self._hls)
         self.tools.fetch_silent_btn.clicked.connect(self._fetch_silent_res)
         self.tools.download_silent_btn.clicked.connect(self._download_silent)
+        self.tools.yt_silent_url.returnPressed.connect(self._fetch_silent_res)
         self.tools.combine_btn.clicked.connect(self._combine)
         self.tools.uptune_btn.clicked.connect(self._uptune)
         self.tools.refresh_log_btn.clicked.connect(self._refresh_temp_log)
@@ -214,13 +289,18 @@ class MainWindow(QMainWindow):
         self.settings_page.theme.currentTextChanged.connect(self._change_theme)
         self.settings_page.help_btn.clicked.connect(self._about)
         self.cancel_btn.clicked.connect(self._cancel)
+        self.open_folder_btn.clicked.connect(self._open_output_folder)
         self.copy_btn.clicked.connect(self._copy_result)
+        self.clear_log_btn.clicked.connect(self.log.clear)
+        self.toggle_log_btn.clicked.connect(self._toggle_log)
         self.save_btn.clicked.connect(self._export_log)
         self.open_btn.clicked.connect(self._open_result)
 
     def _append_log(self, text: str) -> None:
         self.log.appendPlainText(text)
         self.statusBar().showMessage(text[:120])
+        if text.startswith("Downloading "):
+            self.result_label.setText(text)
 
     def _task_buttons(self) -> list[QPushButton]:
         return [
@@ -269,6 +349,8 @@ class MainWindow(QMainWindow):
                 was_cancelled = True
                 self._append_log("Cancelled.")
                 self.statusBar().showMessage("Cancelled.")
+                if not self._last_result_path:
+                    self.result_label.setText("Cancelled.")
                 return
             self._append_log(message)
             QMessageBox.warning(self, APP_NAME, message)
@@ -305,10 +387,37 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Cancel requested…")
 
     def _show_result(self, path: str, title: str = "") -> None:
-        self._last_result_path = path
-        label = f"{title} — {path}" if title else path
+        self._last_result_path = path or None
+        label = f"{title} — {path}" if title else (path or "No completed download yet")
         self.result_label.setText(label)
+        has_path = bool(self._last_result_path)
+        self.copy_btn.setEnabled(has_path)
+        self.open_btn.setEnabled(has_path and Path(self._last_result_path).is_file())
         self._refresh_temp_log()
+
+    def _toggle_log(self) -> None:
+        visible = self.log.isHidden()
+        self.log.setVisible(visible)
+        self.toggle_log_btn.setText("Hide log" if visible else "Show log")
+
+    def _open_output_folder(self) -> None:
+        import os
+        import platform
+        import subprocess
+
+        folder = self.output_row.path() or str(default_output_dir())
+        if not Path(folder).is_dir():
+            QMessageBox.warning(self, APP_NAME, f"Output folder does not exist:\n{folder}")
+            return
+        try:
+            if platform.system() == "Windows":
+                os.startfile(folder)  # type: ignore[attr-defined]
+            elif platform.system() == "Linux":
+                subprocess.run(["xdg-open", folder], check=False)
+            else:
+                subprocess.run(["open", folder], check=False)
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
 
     def _copy_result(self) -> None:
         text = self._last_result_path or self.result_label.text()
@@ -338,8 +447,9 @@ class MainWindow(QMainWindow):
             f"About {APP_NAME}",
             f"<b>{APP_NAME}</b> {APP_VERSION}<br>"
             f"Author: Tushar Kumar<br><br>"
-            "YouTube downloader desktop app. The original CLI (<code>python main.py</code>) is unchanged.<br><br>"
-            "Need Chrome or Firefox for playlists. ffmpeg is bundled with the Windows build.",
+            "Desktop YouTube downloader. The original CLI (<code>python main.py</code>) remains available.<br><br>"
+            "Public playlists are read directly; Chrome or Firefox is only used as a fallback. "
+            "FFmpeg is bundled with the Windows build.",
         )
 
     def _fetch_single_res(self) -> None:
@@ -408,7 +518,7 @@ class MainWindow(QMainWindow):
     def _download_batch(self) -> None:
         urls = self.batch.urls()
         if not urls:
-            QMessageBox.warning(self, APP_NAME, "Please add links (CLI option 5) before downloading.")
+            QMessageBox.warning(self, APP_NAME, "Add at least one YouTube URL before downloading.")
             return
         out = self.output_dir()
         if self.batch.as_video.isChecked():
@@ -425,13 +535,25 @@ class MainWindow(QMainWindow):
             def run_audio_batch():
                 cancel = current_cancel()
                 results = []
+                failed = 0
                 for index, url in enumerate(urls, start=1):
                     if cancel is not None and cancel.is_set():
                         raise CancelledError("Cancelled")
                     emit_log(f"Downloading {index}/{len(urls)}")
-                    results.append(download_audio_choice(url, None, use_default, out))
+                    try:
+                        results.append(download_audio_choice(url, None, use_default, out))
+                    except CancelledError:
+                        raise
+                    except Exception as exc:
+                        if cancel is not None and cancel.is_set():
+                            raise CancelledError("Cancelled") from exc
+                        failed += 1
+                        emit_log(f"Skipped {index}/{len(urls)} ({exc.__class__.__name__}: {exc})")
+                        continue
                     if cancel is not None and cancel.is_set():
                         raise CancelledError("Cancelled")
+                if failed:
+                    emit_log(f"Summary: {len(results)} downloaded, {failed} skipped/failed.")
                 return results
 
             def ok(results):
@@ -461,11 +583,22 @@ class MainWindow(QMainWindow):
             check_cancel()
             if as_audio:
                 results = []
+                failed = 0
                 for index, item in enumerate(links, start=1):
                     check_cancel()
                     emit_log(f"Downloading {index}/{len(links)}")
-                    results.append(download_audio_choice(item, None, True, out))
+                    try:
+                        results.append(download_audio_choice(item, None, True, out))
+                    except CancelledError:
+                        raise
+                    except Exception as exc:
+                        check_cancel()
+                        failed += 1
+                        emit_log(f"Skipped {index}/{len(links)} ({exc.__class__.__name__}: {exc})")
+                        continue
                     check_cancel()
+                if failed:
+                    emit_log(f"Summary: {len(results)} downloaded, {failed} skipped/failed.")
             else:
                 results = download_batch_videos(links, res, out)
             check_cancel()
@@ -591,8 +724,22 @@ class MainWindow(QMainWindow):
         QGuiApplication.clipboard().setText(self.tools.temp_log.toPlainText())
 
     def closeEvent(self, event) -> None:
+        if self.jobs.busy:
+            answer = QMessageBox.question(
+                self,
+                APP_NAME,
+                "A download is currently running. Cancel it and exit?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.jobs.cancel()
         save_geometry(self.saveGeometry())
-        save_output_dir(self.output_dir())
+        current_out = self.output_row.path()
+        if current_out:
+            save_output_dir(current_out)
         super().closeEvent(event)
 
 

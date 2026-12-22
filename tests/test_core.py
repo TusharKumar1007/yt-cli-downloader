@@ -152,6 +152,30 @@ class CoreTests(unittest.TestCase):
         self.assertEqual((title, code), ("Recovered2", 0))
         self.assertEqual(clients_tried, [None, "ANDROID_VR", "MWEB"])
 
+    def test_batch_skips_failed_video_and_continues(self):
+        from core.errors import DragonError
+        from core.progress import JobContext
+        from core.youtube import download_batch_videos
+
+        logs = []
+
+        def fake_dl(url, res, out, temp_path, ctx):
+            if "22222222222" in url:
+                raise DragonError("Blocked across clients")
+            return f"Title_{url[-1]}", 0
+
+        urls = [
+            "https://www.youtube.com/watch?v=11111111111",
+            "https://www.youtube.com/watch?v=22222222222",
+            "https://www.youtube.com/watch?v=33333333333",
+        ]
+        with patch("core.youtube.download_video_fast", side_effect=fake_dl):
+            results = download_batch_videos(urls, "720p", ctx=JobContext(log=logs.append))
+
+        self.assertEqual(len(results), 2)
+        self.assertTrue(any("Skipped 2/3" in m for m in logs))
+        self.assertTrue(any("Summary: 2 downloaded, 1 skipped/failed." in m for m in logs))
+
 
 if __name__ == "__main__":
     unittest.main()

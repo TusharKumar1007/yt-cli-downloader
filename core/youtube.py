@@ -402,20 +402,34 @@ def download_batch_videos(
     out = output_dir or str(default_output_dir())
     default_res = normalize_resolution(resolution, "720p")
     ctx.emit(f"Number of videos at {default_res} to be downloaded: {len(urls)}")
-    results = []
+    results: list[dict] = []
+    failed: list[str] = []
     for index, url in enumerate(urls, start=1):
         ctx.check()
         ctx.emit(f"Downloading {index}/{len(urls)}")
         title, code = None, 0
-        if default_res in ("480p", "1080p", "720p"):
-            title, code = download_video_fast(url, default_res, out, temp_links_path, ctx)
-            if code == 404:
-                ctx.check()
-                ctx.emit("Trying to download in 720p")
-                title, code = download_video_fast(url, "720p", out, temp_links_path, ctx)
-        else:
-            title, code = download_video_fast(url, default_res, out, temp_links_path, ctx)
+        try:
+            if default_res in ("480p", "1080p", "720p"):
+                title, code = download_video_fast(url, default_res, out, temp_links_path, ctx)
+                if code == 404:
+                    ctx.check()
+                    ctx.emit("Trying to download in 720p")
+                    title, code = download_video_fast(url, "720p", out, temp_links_path, ctx)
+            else:
+                title, code = download_video_fast(url, default_res, out, temp_links_path, ctx)
+        except CancelledError:
+            raise
+        except Exception as exc:
+            ctx.check()
+            failed.append(url)
+            ctx.emit(f"Skipped {index}/{len(urls)} ({exc.__class__.__name__}: {exc})")
+            continue
         if title and code != 404 and title != "No title":
             results.append({"title": title, "path": str(Path(out) / f"{title}z.mp4"), "url": url})
+        else:
+            failed.append(url)
+            ctx.emit(f"Skipped {index}/{len(urls)} (no suitable stream found).")
         ctx.check()
+    if failed:
+        ctx.emit(f"Summary: {len(results)} downloaded, {len(failed)} skipped/failed.")
     return results

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -26,29 +28,48 @@ from gui.widgets import PathRow
 def _hint(text: str) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(True)
-    label.setStyleSheet("color: #9aa0a6;")
+    label.setProperty("role", "hint")
     return label
+
+
+def _page_header(title: str, subtitle: str) -> QWidget:
+    wrap = QWidget()
+    layout = QVBoxLayout(wrap)
+    layout.setContentsMargins(0, 0, 0, 4)
+    layout.setSpacing(2)
+    t = QLabel(title)
+    t.setProperty("role", "title")
+    s = QLabel(subtitle)
+    s.setProperty("role", "subtitle")
+    s.setWordWrap(True)
+    layout.addWidget(t)
+    layout.addWidget(s)
+    return wrap
 
 
 class SinglePage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        box = QGroupBox("Download a single video")
+        layout.setSpacing(10)
+        layout.addWidget(_page_header("Single video", "Fetch available formats and download one YouTube video."))
+        box = QGroupBox("Video details")
         form = QFormLayout(box)
+        form.setSpacing(10)
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://www.youtube.com/watch?v=...")
         self.url.setText(last_url())
-        self.url.setToolTip("YouTube video URL")
+        self.url.setClearButtonEnabled(True)
+        self.url.setToolTip("Paste a YouTube video URL and press Enter to fetch resolutions")
         form.addRow("Video URL", self.url)
-        self.fast = QRadioButton("Blazing Fast (limited resolutions, video/mp4)")
-        self.more = QRadioButton("Fast / more FPS and resolutions (video/webm)")
+        self.fast = QRadioButton("Blazing Fast (MP4, standard resolutions)")
+        self.more = QRadioButton("High Quality (WebM, more FPS and resolutions)")
         self.fast.setChecked(True)
         form.addRow("Mode", self.fast)
         form.addRow("", self.more)
         res_row = QHBoxLayout()
         self.resolutions = QComboBox()
-        self.resolutions.setToolTip("Fetched from YouTube for this URL")
+        self.resolutions.setToolTip("Resolutions fetched from YouTube for this video")
         self.fetch_btn = QPushButton("Fetch resolutions")
         self.fetch_btn.setObjectName("secondary")
         res_row.addWidget(self.resolutions, stretch=1)
@@ -56,13 +77,18 @@ class SinglePage(QWidget):
         wrap = QWidget()
         wrap.setLayout(res_row)
         form.addRow("Resolution", wrap)
-        self.open_after = QCheckBox("Play video when finished (more-res mode, same as CLI option 1)")
+        self.open_after = QCheckBox("Play video when finished (High Quality mode)")
         form.addRow("", self.open_after)
-        self.download_btn = QPushButton("Download")
+        self.download_btn = QPushButton("Download video")
         form.addRow("", self.download_btn)
         layout.addWidget(box)
-        layout.addWidget(_hint("Matches CLI menu 1. Combined file is named {title}z.mp4 in the output folder."))
+        layout.addWidget(_hint("Saved as {title}z.mp4 in the selected output folder."))
         layout.addStretch()
+        self.fast.toggled.connect(self._sync_mode)
+        self._sync_mode()
+
+    def _sync_mode(self) -> None:
+        self.open_after.setEnabled(self.more.isChecked())
 
     def blazing(self) -> bool:
         return self.fast.isChecked()
@@ -72,11 +98,14 @@ class BatchPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        box = QGroupBox("Batch download from a links file")
+        layout.setSpacing(10)
+        layout.addWidget(_page_header("Batch download", "Download multiple YouTube links from a list or text file."))
+        box = QGroupBox("Links list")
         form = QVBoxLayout(box)
+        form.setSpacing(10)
         self.links_file = PathRow("Links file", mode="file", filters="Text files (*.txt);;All files (*.*)")
         self.links_file.set_path(last_links_file())
-        self.links_file.edit.setToolTip("Same role as ytlinks.txt in the CLI (option 5 / 2 / 6)")
+        self.links_file.edit.setToolTip("Text file storing one YouTube URL per line")
         form.addWidget(self.links_file)
         btns = QHBoxLayout()
         self.load_btn = QPushButton("Load file")
@@ -91,7 +120,7 @@ class BatchPage(QWidget):
         btns.addStretch()
         form.addLayout(btns)
         self.links_edit = QPlainTextEdit()
-        self.links_edit.setPlaceholderText("One YouTube URL per line")
+        self.links_edit.setPlaceholderText("Paste one YouTube URL per line")
         form.addWidget(self.links_edit)
         row = QHBoxLayout()
         self.as_video = QRadioButton("Download as video")
@@ -102,13 +131,13 @@ class BatchPage(QWidget):
         row.addStretch()
         form.addLayout(row)
         qrow = QHBoxLayout()
-        qrow.addWidget(QLabel("Video resolution"))
+        self.res_label = QLabel("Video resolution")
+        qrow.addWidget(self.res_label)
         self.resolution = QComboBox()
         self.resolution.addItems(["720p", "360p", "480p", "1080p"])
-        self.resolution.setToolTip("CLI default is 720p if you press Enter")
+        self.resolution.setToolTip("Preferred resolution (falls back to 720p if unavailable)")
         qrow.addWidget(self.resolution)
-        qrow.addWidget(QLabel("Audio default 128kbps AAC"))
-        self.audio_default = QCheckBox("Use default quality for all")
+        self.audio_default = QCheckBox("Use default 128 kbps AAC for audio")
         self.audio_default.setChecked(True)
         qrow.addWidget(self.audio_default)
         qrow.addStretch()
@@ -116,8 +145,16 @@ class BatchPage(QWidget):
         self.download_btn = QPushButton("Download all")
         form.addWidget(self.download_btn)
         layout.addWidget(box)
-        layout.addWidget(_hint("Matches CLI menu 2. Empty file → add links first (CLI option 5)."))
+        layout.addWidget(_hint("Add or paste one URL per line, then click Download all."))
         layout.addStretch()
+        self.as_video.toggled.connect(self._sync_mode)
+        self._sync_mode()
+
+    def _sync_mode(self) -> None:
+        is_video = self.as_video.isChecked()
+        self.res_label.setEnabled(is_video)
+        self.resolution.setEnabled(is_video)
+        self.audio_default.setEnabled(not is_video)
 
     def urls(self) -> list[str]:
         return [line.strip() for line in self.links_edit.toPlainText().splitlines() if line.strip()]
@@ -130,16 +167,20 @@ class PlaylistPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        box = QGroupBox("YouTube playlist")
+        layout.setSpacing(10)
+        layout.addWidget(_page_header("YouTube playlist", "Download all videos or audio tracks from a public playlist."))
+        box = QGroupBox("Playlist options")
         form = QFormLayout(box)
+        form.setSpacing(10)
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://www.youtube.com/playlist?list=...")
-        self.url.setToolTip("Public playlist URL, for example youtube.com/playlist?list=...")
+        self.url.setClearButtonEnabled(True)
+        self.url.setToolTip("Public playlist URL containing list=")
         form.addRow("Playlist URL", self.url)
-        self.as_audio = QRadioButton("Audio (default 128kbps AAC)")
+        self.as_audio = QRadioButton("Audio (128 kbps AAC converted to MP3)")
         self.as_video = QRadioButton("Video")
         self.as_audio.setChecked(True)
-        form.addRow("Type", self.as_audio)
+        form.addRow("Format", self.as_audio)
         form.addRow("", self.as_video)
         self.resolution = QComboBox()
         self.resolution.addItems(["720p", "360p", "480p", "1080p"])
@@ -148,19 +189,28 @@ class PlaylistPage(QWidget):
         form.addRow("", self.download_btn)
         layout.addWidget(box)
         layout.addWidget(
-            _hint("Matches CLI menu 3. Public playlists are read directly. A browser is used only if that fails.")
+            _hint("Public playlists are read directly. A headless browser is used only as a fallback.")
         )
         layout.addStretch()
+        self.as_video.toggled.connect(self._sync_mode)
+        self._sync_mode()
+
+    def _sync_mode(self) -> None:
+        self.resolution.setEnabled(self.as_video.isChecked())
 
 
 class AudioPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        box = QGroupBox("Audio only")
+        layout.setSpacing(10)
+        layout.addWidget(_page_header("Audio only", "Download a YouTube video's audio stream as a 192 kbps MP3."))
+        box = QGroupBox("Audio stream")
         form = QFormLayout(box)
+        form.setSpacing(10)
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://www.youtube.com/watch?v=...")
+        self.url.setClearButtonEnabled(True)
         form.addRow("Video URL", self.url)
         qrow = QHBoxLayout()
         self.qualities = QComboBox()
@@ -171,36 +221,47 @@ class AudioPage(QWidget):
         wrap = QWidget()
         wrap.setLayout(qrow)
         form.addRow("Quality", wrap)
-        self.use_default = QCheckBox("Use default 128kbps AAC (playlist/batch Y)")
+        self.use_default = QCheckBox("Use default 128 kbps AAC stream")
         form.addRow("", self.use_default)
         self.download_btn = QPushButton("Download MP3")
         form.addRow("", self.download_btn)
         layout.addWidget(box)
         layout.addWidget(
-            _hint("Matches CLI menu 4. Streams are converted to MP3 at 192 kbps with ffmpeg. Long files may look stuck.")
+            _hint("Downloaded audio is converted to MP3 (192 kbps) using FFmpeg. Long files may take a moment.")
         )
         layout.addStretch()
+        self.use_default.toggled.connect(self._sync_mode)
+        self._sync_mode()
+
+    def _sync_mode(self) -> None:
+        manual = not self.use_default.isChecked()
+        self.qualities.setEnabled(manual)
+        self.fetch_btn.setEnabled(manual)
 
 
 class ConvertPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        box = QGroupBox("Convert MP4 to MP3")
+        layout.setSpacing(10)
+        layout.addWidget(_page_header("Convert MP4 to MP3", "Extract audio from a local MP4 video file."))
+        box = QGroupBox("Conversion settings")
         form = QFormLayout(box)
+        form.setSpacing(10)
         self.source = PathRow("Video file", mode="file", filters="MP4 files (*.mp4);;All files (*.*)")
         form.addRow(self.source)
         self.mode = QComboBox()
-        self.mode.addItem("High speed, same quality as in video", False)
-        self.mode.addItem("Best quality 320 kbps", True)
-        form.addRow("Mode", self.mode)
+        self.mode.addItem("Fast (same quality as video)", False)
+        self.mode.addItem("Best quality (320 kbps)", True)
+        form.addRow("Quality", self.mode)
         self.name = QLineEdit()
-        self.name.setPlaceholderText("Leave blank to use the video file name")
+        self.name.setPlaceholderText("Leave blank to keep the video file name")
+        self.name.setClearButtonEnabled(True)
         form.addRow("Output name", self.name)
-        self.convert_btn = QPushButton("Convert")
+        self.convert_btn = QPushButton("Convert to MP3")
         form.addRow("", self.convert_btn)
         layout.addWidget(box)
-        layout.addWidget(_hint("Matches CLI menu 7. Output goes to the folder chosen in the header."))
+        layout.addWidget(_hint("The converted MP3 is saved to the selected output folder."))
         layout.addStretch()
 
 
@@ -208,38 +269,45 @@ class ToolsPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.addWidget(_page_header("Tools", "Utilities for HLS streams, combining media, MP3 encoding, and history."))
         tabs = QTabWidget()
         tabs.addTab(self._hls_tab(), "HLS (.m3u8)")
         tabs.addTab(self._combine_tab(), "Combine")
         tabs.addTab(self._uptune_tab(), "Uptune MP3")
-        tabs.addTab(self._log_tab(), "Download log")
+        tabs.addTab(self._log_tab(), "History")
         layout.addWidget(tabs)
 
     def _hls_tab(self) -> QWidget:
         page = QWidget()
         form = QFormLayout(page)
+        form.setSpacing(10)
         self.hls_url = QLineEdit()
         self.hls_url.setPlaceholderText("https://.../index.m3u8")
+        self.hls_url.setClearButtonEnabled(True)
         form.addRow("m3u8 URL", self.hls_url)
         self.hls_name = QLineEdit()
-        self.hls_name.setToolTip("Saved as this name .mp4 in the output folder")
+        self.hls_name.setPlaceholderText("Output file name (without .mp4)")
+        self.hls_name.setToolTip("Saved as {name}.mp4 in the output folder")
         form.addRow("File name", self.hls_name)
         self.hls_btn = QPushButton("Download HLS")
         form.addRow("", self.hls_btn)
-        form.addRow(_hint("Matches CLI advanced #"))
+        form.addRow(_hint("Downloads an HLS playlist stream directly to MP4 using FFmpeg."))
         return page
 
     def _combine_tab(self) -> QWidget:
         page = QWidget()
         form = QFormLayout(page)
+        form.setSpacing(10)
         self.yt_silent_url = QLineEdit()
         self.yt_silent_url.setPlaceholderText("Optional: YouTube URL to download video without audio first")
+        self.yt_silent_url.setClearButtonEnabled(True)
         form.addRow("YouTube URL", self.yt_silent_url)
         self.silent_res = QComboBox()
         form.addRow("Silent video resolution", self.silent_res)
         self.fetch_silent_btn = QPushButton("Fetch resolutions")
         self.fetch_silent_btn.setObjectName("secondary")
-        self.download_silent_btn = QPushButton("Download video without audio")
+        self.download_silent_btn = QPushButton("Download video only")
         row = QHBoxLayout()
         row.addWidget(self.fetch_silent_btn)
         row.addWidget(self.download_silent_btn)
@@ -252,24 +320,27 @@ class ToolsPage(QWidget):
         form.addRow(self.audio_file)
         self.combine_btn = QPushButton("Combine")
         form.addRow("", self.combine_btn)
-        form.addRow(_hint("Matches CLI advanced $. Works best if the video has no audio. Output is {name}z.mp4."))
+        form.addRow(_hint("Works best when the video track has no existing audio. Saved as {name}z.mp4."))
         return page
 
     def _uptune_tab(self) -> QWidget:
         page = QWidget()
         form = QFormLayout(page)
+        form.setSpacing(10)
         self.uptune_file = PathRow("MP3 file", mode="file", filters="MP3 files (*.mp3);;All files (*.*)")
         form.addRow(self.uptune_file)
         self.uptune_btn = QPushButton("Re-encode to 192 kbps")
         form.addRow("", self.uptune_btn)
-        form.addRow(_hint("Matches CLI menu 8. Saves {name}_192kbps.mp3"))
+        form.addRow(_hint("Improves player compatibility and saves {name}_192kbps.mp3."))
         return page
 
     def _log_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.addWidget(_hint("Completed downloads recorded by the GUI (temp_links.txt in app data)."))
+        layout.setSpacing(8)
+        layout.addWidget(_hint("Completed downloads recorded by the desktop app."))
         self.temp_log = QPlainTextEdit()
+        self.temp_log.setObjectName("logView")
         self.temp_log.setReadOnly(True)
         layout.addWidget(self.temp_log)
         row = QHBoxLayout()
@@ -288,30 +359,41 @@ class SettingsPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.addWidget(_page_header("Settings", "Customize appearance, inspect runtime paths, and view app details."))
         box = QGroupBox("Appearance")
         form = QFormLayout(box)
+        form.setSpacing(10)
         self.theme = QComboBox()
         self.theme.addItems(["dark", "light"])
         form.addRow("Theme", self.theme)
         layout.addWidget(box)
         paths = QGroupBox("Runtime")
         pform = QFormLayout(paths)
-        self.ffmpeg_label = QLabel(get_ffmpeg_path())
+        pform.setSpacing(10)
+        ffmpeg_path = get_ffmpeg_path()
+        self.ffmpeg_label = QLabel(ffmpeg_path)
         self.ffmpeg_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        pform.addRow("ffmpeg", self.ffmpeg_label)
+        self.ffmpeg_label.setWordWrap(True)
+        ffmpeg_ok = Path(ffmpeg_path).is_file()
+        self.ffmpeg_status = QLabel("Available" if ffmpeg_ok else "Not found at configured path")
+        self.ffmpeg_status.setProperty("role", "badge-ok" if ffmpeg_ok else "badge-warn")
+        pform.addRow("FFmpeg", self.ffmpeg_label)
+        pform.addRow("Status", self.ffmpeg_status)
         self.log_label = QLabel(str(log_file_path()))
         self.log_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.log_label.setWordWrap(True)
         pform.addRow("Log file", self.log_label)
         layout.addWidget(paths)
         about = QGroupBox("About")
         aform = QVBoxLayout(about)
+        aform.setSpacing(6)
         aform.addWidget(QLabel(f"{APP_NAME} {APP_VERSION}"))
         aform.addWidget(QLabel(f"Author: {APP_AUTHOR}"))
-        aform.addWidget(
-            QLabel("Desktop GUI for the existing Dragon CLI. The command-line menu is unchanged.")
-        )
-        self.help_btn = QPushButton("Help / About")
-        aform.addWidget(self.help_btn)
+        aform.addWidget(_hint("Desktop interface for the Dragon YouTube downloader. CLI mode (python main.py) remains unchanged."))
+        self.help_btn = QPushButton("About Dragon")
+        self.help_btn.setObjectName("secondary")
+        aform.addWidget(self.help_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(about)
         layout.addStretch()
 
@@ -320,7 +402,7 @@ def confirm_clear(parent) -> bool:
     answer = QMessageBox.question(
         parent,
         APP_NAME,
-        "Are you sure? This will empty the links file (same as typing yes in the CLI).",
+        "Clear all saved links from the links file? This cannot be undone.",
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         QMessageBox.StandardButton.No,
     )
