@@ -14,6 +14,7 @@ from core.ffmpeg_ops import download_hls as core_hls
 from core.ffmpeg_ops import open_mp4_file, uptune_mp3 as core_uptune
 from core.links import read_links, write_links
 from core.paths import temp_links_file_gui
+from core.playlist import fetch_playlist_entries as core_fetch_playlist_entries
 from core.playlist import fetch_playlist_urls as core_fetch_playlist
 from core.progress import JobContext
 from core.youtube import download_audio as core_download_audio
@@ -82,6 +83,10 @@ def download_batch_videos(urls: list[str], resolution: str, output_dir: str) -> 
 
 def fetch_playlist_urls(playlist_url: str) -> list[str]:
     return core_fetch_playlist(playlist_url, _ctx())
+
+
+def fetch_playlist_entries(playlist_url: str) -> list[dict]:
+    return core_fetch_playlist_entries(playlist_url, _ctx())
 
 
 def convert_mp4_to_mp3(file_path: str, output_name: str, high_quality: bool, output_dir: str) -> str:

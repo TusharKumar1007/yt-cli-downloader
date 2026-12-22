@@ -37,9 +37,6 @@ VALID_WEB_RES = {
     "4320p",
 }
 
-_retry_fast = 0
-_retry_more = 0
-
 _DOWNLOAD_CLIENTS: tuple[str | None, ...] = (None, "ANDROID_VR", "MWEB", "WEB")
 
 _RETRYABLE_CLIENT_ERRORS = (
@@ -221,14 +218,58 @@ def download_audio(
     raise DragonError("Audio download failed.")
 
 
+def _res_value(res: str | None) -> int:
+    text = (res or "").lower().rstrip("p")
+    return int(text) if text.isdigit() else 0
+
+
+def _pick_best_video_stream(yt: YouTube, requested_res: str):
+    """Return (video_stream, audio_stream_or_None, description) with graceful fallbacks."""
+    req_val = _res_value(requested_res)
+    # 1. Exact fast path: adaptive MP4 + adaptive audio/mp4
+    video_stream = yt.streams.filter(
+        adaptive=True, mime_type="video/mp4", resolution=requested_res
+    ).first()
+    audio_stream = yt.streams.filter(adaptive=True, mime_type="audio/mp4").first()
+    if video_stream and audio_stream:
+        return video_stream, audio_stream, ""
+
+    # 2. Fallback audio: any audio-only stream (highest abr)
+    if not audio_stream:
+        audio_stream = yt.streams.filter(only_audio=True).order_by("abr").desc().first()
+
+    # 3. Fallback video: strictly prefer highest resolution <= requested (e.g. 1080p -> 720p -> 480p),
+    #    checking both video/mp4 and video/webm at each resolution (preferring mp4 on ties).
+    if audio_stream:
+        scored: list[tuple[int, int, str, object]] = []
+        for mime_rank, mime in ((1, "video/mp4"), (0, "video/webm")):
+            for s in yt.streams.filter(adaptive=True, mime_type=mime):
+                val = _res_value(getattr(s, "resolution", None))
+                if val > 0:
+                    scored.append((val, mime_rank, mime, s))
+        if scored:
+            below_or_eq = [item for item in scored if item[0] <= req_val] if req_val else []
+            pool = below_or_eq if below_or_eq else scored
+            # Maximize resolution first, then prefer video/mp4 over video/webm
+            chosen_val, _, chosen_mime, chosen = max(pool, key=lambda x: (x[0], x[1]))
+            return chosen, audio_stream, f"{chosen_val}p ({chosen_mime})"
+
+    # 4. Last resort: progressive MP4 (video + audio combined, no mux needed)
+    prog = yt.streams.filter(progressive=True, file_extension="mp4").order_by("resolution").desc().first()
+    if prog:
+        return prog, None, f"{getattr(prog, 'resolution', 'progressive')} progressive MP4"
+
+    return None, None, ""
+
+
 def download_video_fast(
     video_url: str,
     resolution: str,
     output_dir: str | None = None,
     temp_links_path: Path | None = None,
     ctx: JobContext | None = None,
+    _retry_count: int = 0,
 ) -> tuple[str, int]:
-    global _retry_fast
     ctx = ctx or JobContext()
     ctx.check()
     out = output_dir or str(default_output_dir())
@@ -239,39 +280,46 @@ def download_video_fast(
         try:
             yt = _make_youtube(video_url, ctx, client)
             ctx.check()
-            video_stream = yt.streams.filter(
-                adaptive=True, mime_type="video/mp4", resolution=resolution
-            ).first()
-            audio_stream = yt.streams.filter(adaptive=True, mime_type="audio/mp4").first()
-            if not video_stream or not audio_stream:
+            video_stream, audio_stream, fallback_desc = _pick_best_video_stream(yt, resolution)
+            if not video_stream:
                 ctx.check()
                 ctx.emit(f"No suitable video or audio stream found for resolution {resolution}.")
                 return "No title", 404
+            if fallback_desc:
+                ctx.emit(f"Requested {resolution} unavailable — using {fallback_desc}.")
             title = sanitize_title(video_stream.title)
-            total_mb = (video_stream.filesize + audio_stream.filesize) / (1024 * 1024)
+            total_bytes = (getattr(video_stream, "filesize", 0) or 0) + (
+                getattr(audio_stream, "filesize", 0) or 0 if audio_stream else 0
+            )
+            total_mb = total_bytes / (1024 * 1024)
             ctx.check()
             ctx.emit(f"Downloading {title} {total_mb:.2f} MB....")
-            video_file = str(Path(out) / f"{title}.mp4")
-            audio_file = str(Path(out) / f"{title}.mp3")
-            video_stream.download(output_path=out, filename=f"{title}.mp4")
-            ctx.check()
-            audio_stream.download(output_path=out, filename=f"{title}.mp3")
-            ctx.check()
-            ctx.emit(f"Merging {title}…")
-            combine_video_audio(video_file, audio_file, out, ctx=ctx)
-            delete_files_with_name(out, title)
+            if audio_stream is None:
+                # Progressive stream: already contains audio, save directly as {title}z.mp4
+                video_stream.download(output_path=out, filename=f"{title}z.mp4")
+                ctx.check()
+            else:
+                video_file = str(Path(out) / f"{title}.mp4")
+                audio_file = str(Path(out) / f"{title}.mp3")
+                video_stream.download(output_path=out, filename=f"{title}.mp4")
+                ctx.check()
+                audio_stream.download(output_path=out, filename=f"{title}.mp3")
+                ctx.check()
+                ctx.emit(f"Merging {title}…")
+                combine_video_audio(video_file, audio_file, out, ctx=ctx)
+                delete_files_with_name(out, title)
             append_temp_link(Path(temp_path), title, video_url)
             ctx.emit("Download completed successfully!")
-            _retry_fast = 0
             return title, 0
         except CancelledError:
             raise
         except IncompleteRead:
             ctx.check()
-            _retry_fast += 1
-            if _retry_fast <= 2:
+            if _retry_count < 2:
                 ctx.emit("Incomplete Download. Retrying download...")
-                return download_video_fast(video_url, resolution, out, temp_path, ctx)
+                return download_video_fast(
+                    video_url, resolution, out, temp_path, ctx, _retry_count=_retry_count + 1
+                )
             ctx.emit(f"Try downloading Url:{video_url} using option 1...")
             return "No title", 404
         except Exception as exc:
@@ -297,8 +345,8 @@ def download_video_more_res(
     output_dir: str | None = None,
     temp_links_path: Path | None = None,
     ctx: JobContext | None = None,
+    _retry_count: int = 0,
 ) -> tuple[str, int]:
-    global _retry_more
     ctx = ctx or JobContext()
     ctx.check()
     if resolution not in VALID_WEB_RES:
@@ -334,14 +382,12 @@ def download_video_more_res(
             delete_files_with_name(out, title)
             append_temp_link(Path(temp_path), title, video_url)
             ctx.emit("Video downloaded successfully!")
-            _retry_more = 0
             return title, 0
         except CancelledError:
             raise
         except IncompleteRead:
             ctx.check()
-            _retry_more += 1
-            if _retry_more <= 3:
+            if _retry_count < 3:
                 ctx.emit("Incomplete Download. Retrying download...")
                 return download_video_fast(video_url, "720p", out, temp_path, ctx)
             ctx.emit(f"Try downloading {title} Url:{video_url} using option 1...")

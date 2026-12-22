@@ -51,7 +51,7 @@ class CancellationCoreTests(unittest.TestCase):
             ctx.check()
 
         with (
-            patch("core.playlist._from_pytubefix", side_effect=fake_pytubefix),
+            patch("core.playlist._entries_from_pytubefix", side_effect=fake_pytubefix),
             patch("core.playlist._fetch_with_browser") as mock_browser,
         ):
             with self.assertRaises(CancelledError):

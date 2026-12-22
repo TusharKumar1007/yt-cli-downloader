@@ -51,6 +51,7 @@ from gui.services import (
     download_hls,
     download_single_video,
     download_video_without_audio,
+    fetch_playlist_entries,
     fetch_playlist_urls,
     fetch_resolutions,
     list_audio_streams,
@@ -272,8 +273,9 @@ class MainWindow(QMainWindow):
         self.batch.save_btn.clicked.connect(self._save_batch_file)
         self.batch.clear_btn.clicked.connect(self._clear_batch_file)
         self.batch.download_btn.clicked.connect(self._download_batch)
+        self.playlist.fetch_btn.clicked.connect(self._fetch_playlist)
         self.playlist.download_btn.clicked.connect(self._download_playlist)
-        self.playlist.url.returnPressed.connect(self._download_playlist)
+        self.playlist.url.returnPressed.connect(self._fetch_playlist)
         self.audio.fetch_btn.clicked.connect(self._fetch_audio)
         self.audio.download_btn.clicked.connect(self._download_audio)
         self.audio.url.returnPressed.connect(self._fetch_audio)
@@ -307,6 +309,7 @@ class MainWindow(QMainWindow):
             self.single.fetch_btn,
             self.single.download_btn,
             self.batch.download_btn,
+            self.playlist.fetch_btn,
             self.playlist.download_btn,
             self.audio.fetch_btn,
             self.audio.download_btn,
@@ -564,11 +567,29 @@ class MainWindow(QMainWindow):
 
             self._run(run_audio_batch, on_ok=ok)
 
+    def _fetch_playlist(self) -> None:
+        url = self.playlist.url.text().strip()
+        if not url:
+            QMessageBox.warning(self, APP_NAME, "Enter a public playlist URL.")
+            return
+
+        def ok(entries):
+            self.playlist.set_videos(url, entries)
+            self._append_log(f"Loaded {len(entries)} playlist video(s).")
+
+        self._run(fetch_playlist_entries, url, on_ok=ok)
+
     def _download_playlist(self) -> None:
         url = self.playlist.url.text().strip()
         if not url:
             QMessageBox.warning(self, APP_NAME, "Enter a public playlist URL.")
             return
+        preselected: list[str] | None = None
+        if self.playlist.loaded_url() == url:
+            preselected = self.playlist.selected_urls()
+            if not preselected:
+                QMessageBox.warning(self, APP_NAME, "Select at least one video to download.")
+                return
         as_audio = self.playlist.as_audio.isChecked()
         res = self.playlist.resolution.currentText()
         out = self.output_dir()
@@ -581,7 +602,7 @@ class MainWindow(QMainWindow):
                     raise CancelledError("Cancelled")
 
             check_cancel()
-            links = fetch_playlist_urls(url)
+            links = preselected if preselected is not None else fetch_playlist_urls(url)
             check_cancel()
             if as_audio:
                 results = []
@@ -607,10 +628,13 @@ class MainWindow(QMainWindow):
             return results
 
         def ok(results):
-            self._append_log("Download complete.")
             if results:
                 last = results[-1]
                 self._show_result(last.get("path", ""), last.get("title", ""))
+                self._append_log("Download complete.")
+            else:
+                self._append_log("No videos were downloaded.")
+                self.result_label.setText("No videos were downloaded.")
 
         self._run(run, on_ok=ok)
 

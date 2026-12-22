@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -166,37 +168,157 @@ class BatchPage(QWidget):
 class PlaylistPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._loaded_url = ""
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
-        layout.addWidget(_page_header("YouTube playlist", "Download all videos or audio tracks from a public playlist."))
+        layout.addWidget(_page_header("YouTube playlist", "Preview videos or download all items from a public playlist."))
+
         box = QGroupBox("Playlist options")
-        form = QFormLayout(box)
-        form.setSpacing(10)
+        box_layout = QVBoxLayout(box)
+        box_layout.setSpacing(10)
+
+        url_row = QHBoxLayout()
+        url_row.setContentsMargins(0, 0, 0, 0)
+        url_row.setSpacing(8)
+        url_label = QLabel("Playlist URL")
+        url_label.setMinimumWidth(90)
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://www.youtube.com/playlist?list=...")
         self.url.setClearButtonEnabled(True)
         self.url.setToolTip("Public playlist URL containing list=")
-        form.addRow("Playlist URL", self.url)
-        self.as_audio = QRadioButton("Audio (128 kbps AAC converted to MP3)")
+        self.fetch_btn = QPushButton("Fetch playlist")
+        self.fetch_btn.setObjectName("secondary")
+        self.fetch_btn.setMinimumHeight(34)
+        url_row.addWidget(url_label)
+        url_row.addWidget(self.url, stretch=1)
+        url_row.addWidget(self.fetch_btn)
+        box_layout.addLayout(url_row)
+
+        opts_row = QHBoxLayout()
+        opts_row.setContentsMargins(0, 0, 0, 0)
+        opts_row.setSpacing(14)
+        fmt_label = QLabel("Format")
+        fmt_label.setMinimumWidth(90)
+        self.as_audio = QRadioButton("Audio (128 kbps AAC to MP3)")
         self.as_video = QRadioButton("Video")
         self.as_audio.setChecked(True)
-        form.addRow("Format", self.as_audio)
-        form.addRow("", self.as_video)
+        self.res_label = QLabel("Resolution")
         self.resolution = QComboBox()
         self.resolution.addItems(["720p", "360p", "480p", "1080p"])
-        form.addRow("Video resolution", self.resolution)
+        self.resolution.setMinimumWidth(92)
+        opts_row.addWidget(fmt_label)
+        opts_row.addWidget(self.as_audio)
+        opts_row.addWidget(self.as_video)
+        opts_row.addSpacing(12)
+        opts_row.addWidget(self.res_label)
+        opts_row.addWidget(self.resolution)
+        opts_row.addStretch()
+        box_layout.addLayout(opts_row)
+
+        preview_bar = QHBoxLayout()
+        preview_bar.setContentsMargins(0, 2, 0, 0)
+        preview_bar.setSpacing(8)
+        self.count_label = QLabel("Optional: click Fetch playlist to preview and select videos")
+        self.count_label.setProperty("role", "hint")
+        self.select_all_btn = QPushButton("Select all")
+        self.select_all_btn.setObjectName("secondary")
+        self.select_none_btn = QPushButton("Select none")
+        self.select_none_btn.setObjectName("secondary")
+        self.select_all_btn.setEnabled(False)
+        self.select_none_btn.setEnabled(False)
+        preview_bar.addWidget(self.count_label, stretch=1)
+        preview_bar.addWidget(self.select_all_btn)
+        preview_bar.addWidget(self.select_none_btn)
+        box_layout.addLayout(preview_bar)
+
+        self.video_list = QListWidget()
+        self.video_list.setMinimumHeight(140)
+        self.video_list.setUniformItemSizes(True)
+        self.video_list.setVisible(False)
+        box_layout.addWidget(self.video_list, stretch=1)
+
+        layout.addWidget(box, stretch=1)
+
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 6, 0, 0)
         self.download_btn = QPushButton("Download playlist")
-        form.addRow("", self.download_btn)
-        layout.addWidget(box)
-        layout.addWidget(
-            _hint("Public playlists are read directly. A headless browser is used only as a fallback.")
-        )
-        layout.addStretch()
+        self.download_btn.setMinimumHeight(36)
+        action_row.addWidget(self.download_btn)
+        action_row.addStretch()
+        layout.addLayout(action_row)
+
+        self._hint_label = _hint("Public playlists are read directly. A headless browser is used only as a fallback.")
+        layout.addWidget(self._hint_label)
+        self._tail_spacer = True
+
         self.as_video.toggled.connect(self._sync_mode)
+        self.select_all_btn.clicked.connect(lambda: self.set_all_checked(True))
+        self.select_none_btn.clicked.connect(lambda: self.set_all_checked(False))
+        self.video_list.itemChanged.connect(lambda _item: self._update_count())
+        self.url.textChanged.connect(self._on_url_changed)
         self._sync_mode()
 
     def _sync_mode(self) -> None:
-        self.resolution.setEnabled(self.as_video.isChecked())
+        is_video = self.as_video.isChecked()
+        self.res_label.setEnabled(is_video)
+        self.resolution.setEnabled(is_video)
+
+    def _on_url_changed(self, text: str) -> None:
+        if text.strip() != self._loaded_url:
+            self._loaded_url = ""
+            self.video_list.clear()
+            self.video_list.setVisible(False)
+            self.select_all_btn.setEnabled(False)
+            self.select_none_btn.setEnabled(False)
+            self.count_label.setText("Optional: click Fetch playlist to preview and select videos")
+
+    def loaded_url(self) -> str:
+        return self._loaded_url
+
+    def set_videos(self, url: str, entries: list[dict] | list[str]) -> None:
+        self._loaded_url = url.strip()
+        self.video_list.blockSignals(True)
+        self.video_list.clear()
+        for idx, entry in enumerate(entries, start=1):
+            if isinstance(entry, dict):
+                item_url = str(entry.get("url", ""))
+                title = str(entry.get("title", "")).strip() or item_url
+            else:
+                item_url = str(entry)
+                title = item_url
+            item = QListWidgetItem(f"{idx}. {title}")
+            item.setToolTip(item_url)
+            item.setData(Qt.ItemDataRole.UserRole, item_url)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked)
+            self.video_list.addItem(item)
+        self.video_list.blockSignals(False)
+        has_items = len(entries) > 0
+        self.video_list.setVisible(has_items)
+        self.select_all_btn.setEnabled(has_items)
+        self.select_none_btn.setEnabled(has_items)
+        self._update_count()
+
+    def set_all_checked(self, checked: bool) -> None:
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self.video_list.blockSignals(True)
+        for i in range(self.video_list.count()):
+            self.video_list.item(i).setCheckState(state)
+        self.video_list.blockSignals(False)
+        self._update_count()
+
+    def selected_urls(self) -> list[str]:
+        picked: list[str] = []
+        for i in range(self.video_list.count()):
+            item = self.video_list.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                picked.append(str(item.data(Qt.ItemDataRole.UserRole)))
+        return picked
+
+    def _update_count(self) -> None:
+        total = self.video_list.count()
+        selected = len(self.selected_urls())
+        self.count_label.setText(f"{selected} of {total} video(s) selected")
 
 
 class AudioPage(QWidget):

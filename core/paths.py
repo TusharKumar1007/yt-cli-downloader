@@ -36,9 +36,6 @@ def resource_path(*parts: str) -> Path:
         candidate = bundle.joinpath(*parts)
         if candidate.exists():
             return candidate
-        nested = bundle.joinpath(*parts)
-        if nested.exists():
-            return nested
         if len(parts) == 1:
             leaf = bundle / Path(parts[0]).name
             if leaf.exists():

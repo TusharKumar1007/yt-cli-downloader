@@ -35,7 +35,109 @@ def _unique_watch_urls(urls, ctx: JobContext | None = None) -> list[str]:
     return links
 
 
-def _from_pytubefix(playlist_url: str, ctx: JobContext) -> list[str]:
+def _extract_title_from_item(raw_item) -> str:
+    if not isinstance(raw_item, dict):
+        return ""
+    # Unwrap richItemRenderer / nested content wrappers used on continuation pages
+    if "richItemRenderer" in raw_item and isinstance(raw_item["richItemRenderer"], dict):
+        inner = raw_item["richItemRenderer"].get("content")
+        if isinstance(inner, dict):
+            found = _extract_title_from_item(inner)
+            if found:
+                return found
+    for key in (
+        "playlistVideoRenderer",
+        "playlistPanelVideoRenderer",
+        "gridVideoRenderer",
+        "videoRenderer",
+        "compactVideoRenderer",
+    ):
+        renderer = raw_item.get(key)
+        if not isinstance(renderer, dict):
+            continue
+        title_obj = renderer.get("title")
+        if isinstance(title_obj, dict):
+            simple = title_obj.get("simpleText")
+            if simple:
+                return str(simple).strip()
+            runs = title_obj.get("runs")
+            if isinstance(runs, list) and runs:
+                text = "".join(str(r.get("text", "")) for r in runs if isinstance(r, dict)).strip()
+                if text:
+                    return text
+            acc = title_obj.get("accessibility", {}).get("accessibilityData", {}).get("label")
+            if acc:
+                return str(acc).strip()
+        elif isinstance(title_obj, str) and title_obj.strip():
+            return title_obj.strip()
+    lockup = raw_item.get("lockupViewModel")
+    if isinstance(lockup, dict):
+        meta = lockup.get("metadata", {}).get("lockupMetadataViewModel", {})
+        content = meta.get("title", {}).get("content")
+        if content:
+            return str(content).strip()
+    return ""
+
+
+def _record_titles_from_items(items, title_map: dict[str, str]) -> None:
+    if not isinstance(items, list):
+        return
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        if "richItemRenderer" in raw and isinstance(raw["richItemRenderer"], dict):
+            inner = raw["richItemRenderer"].get("content")
+            if isinstance(inner, dict):
+                _record_titles_from_items([inner], title_map)
+                continue
+        if "itemSectionRenderer" in raw and isinstance(raw["itemSectionRenderer"], dict):
+            nested = raw["itemSectionRenderer"].get("contents")
+            if isinstance(nested, list):
+                _record_titles_from_items(nested, title_map)
+                continue
+        vid = None
+        for key in (
+        "playlistVideoRenderer",
+        "playlistPanelVideoRenderer",
+        "gridVideoRenderer",
+        "videoRenderer",
+        "compactVideoRenderer",
+    ):
+            renderer = raw.get(key)
+            if isinstance(renderer, dict) and renderer.get("videoId"):
+                vid = str(renderer["videoId"])
+                break
+        if vid is None:
+            lockup = raw.get("lockupViewModel")
+            if isinstance(lockup, dict) and lockup.get("contentId"):
+                vid = str(lockup["contentId"])
+        if vid and vid not in title_map:
+            title = _extract_title_from_item(raw)
+            if title:
+                title_map[vid] = title
+
+
+def _walk_json_titles(node, title_map: dict[str, str]) -> None:
+    """Recursively collect videoId -> title pairs from any YouTube browse/continuation JSON."""
+    if isinstance(node, dict):
+        if (
+            "playlistVideoRenderer" in node
+            or "playlistPanelVideoRenderer" in node
+            or "videoRenderer" in node
+            or "gridVideoRenderer" in node
+            or "lockupViewModel" in node
+        ):
+            _record_titles_from_items([node], title_map)
+        for val in node.values():
+            if isinstance(val, (dict, list)):
+                _walk_json_titles(val, title_map)
+    elif isinstance(node, list):
+        for item in node:
+            if isinstance(item, (dict, list)):
+                _walk_json_titles(item, title_map)
+
+
+def _entries_from_pytubefix(playlist_url: str, ctx: JobContext) -> list[dict]:
     from pytubefix import Playlist
 
     ctx.check()
@@ -43,14 +145,59 @@ def _from_pytubefix(playlist_url: str, ctx: JobContext) -> list[str]:
     playlist = Playlist(playlist_url)
     ctx.check()
     ctx.emit(f"Playlist id: {playlist.playlist_id}")
+
+    title_map: dict[str, str] = {}
+    orig_extract_videos = getattr(playlist, "_extract_videos", None)
+    if callable(orig_extract_videos):
+        import json as _json
+
+        def _capturing_extract_videos(raw_json, context=None):
+            try:
+                data = raw_json if isinstance(raw_json, dict) else _json.loads(raw_json)
+                _walk_json_titles(data, title_map)
+            except Exception:
+                pass
+            return orig_extract_videos(raw_json, context)
+
+        playlist._extract_videos = _capturing_extract_videos  # type: ignore[method-assign]
+
+    orig_extract_ids = getattr(playlist, "_extract_ids", None)
+    if callable(orig_extract_ids):
+        def _capturing_extract_ids(videos):
+            _record_titles_from_items(videos, title_map)
+            return orig_extract_ids(videos)
+
+        playlist._extract_ids = _capturing_extract_ids  # type: ignore[method-assign]
+
+    orig_extract_panel = getattr(playlist, "_extract_playlist_panel_video_ids", None)
+    if callable(orig_extract_panel):
+        def _capturing_extract_panel(response):
+            try:
+                _walk_json_titles(response, title_map)
+            except Exception:
+                pass
+            return orig_extract_panel(response)
+
+        playlist._extract_playlist_panel_video_ids = _capturing_extract_panel  # type: ignore[method-assign]
+
     links = _unique_watch_urls(playlist.video_urls, ctx)
     ctx.check()
-    if links:
-        ctx.emit(f"Found {len(links)} videos.")
-    return links
+    entries: list[dict] = []
+    for url in links:
+        match = _WATCH.search(url)
+        vid = match.group(1) if match else ""
+        title = title_map.get(vid, "") or url
+        entries.append({"url": url, "title": title})
+    if entries:
+        ctx.emit(f"Found {len(entries)} videos.")
+    return entries
 
 
-def fetch_playlist_urls(playlist_url: str, ctx: JobContext | None = None) -> list[str]:
+def _from_pytubefix(playlist_url: str, ctx: JobContext) -> list[str]:
+    return [entry["url"] for entry in _entries_from_pytubefix(playlist_url, ctx)]
+
+
+def fetch_playlist_entries(playlist_url: str, ctx: JobContext | None = None) -> list[dict]:
     ctx = ctx or JobContext()
     ctx.check()
     url = (playlist_url or "").strip()
@@ -58,9 +205,9 @@ def fetch_playlist_urls(playlist_url: str, ctx: JobContext | None = None) -> lis
         raise DragonError("That does not look like a playlist link. Paste a URL that contains list=.")
 
     try:
-        links = _from_pytubefix(url, ctx)
-        if links:
-            return links
+        entries = _entries_from_pytubefix(url, ctx)
+        if entries:
+            return entries
         logger.warning("pytubefix returned no videos for %s", url)
         ctx.emit("The playlist page had no video list. Trying the browser…")
     except CancelledError:
@@ -80,7 +227,11 @@ def fetch_playlist_urls(playlist_url: str, ctx: JobContext | None = None) -> lis
             "(youtube.com/playlist?list=…) instead of a single video link."
         )
     ctx.emit(f"Found {len(links)} videos.")
-    return links
+    return [{"url": link, "title": link} for link in links]
+
+
+def fetch_playlist_urls(playlist_url: str, ctx: JobContext | None = None) -> list[str]:
+    return [entry["url"] for entry in fetch_playlist_entries(playlist_url, ctx)]
 
 
 def _fetch_with_browser(playlist_url: str, ctx: JobContext) -> list[str]:

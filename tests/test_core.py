@@ -208,5 +208,167 @@ class CoreTests(unittest.TestCase):
             self.assertIs(mock_run.call_args_list[1].kwargs["ctx"], ctx)
 
 
+    def test_record_titles_from_playlist_items(self):
+        from core.playlist import _record_titles_from_items
+
+        title_map = {}
+        raw = [
+            {
+                "playlistVideoRenderer": {
+                    "videoId": "abc12345678",
+                    "title": {"runs": [{"text": "Opening Theme"}]},
+                }
+            },
+            {
+                "lockupViewModel": {
+                    "contentId": "xyz87654321",
+                    "metadata": {
+                        "lockupMetadataViewModel": {
+                            "title": {"content": "Ending Theme"}
+                        }
+                    },
+                }
+            },
+        ]
+        _record_titles_from_items(raw, title_map)
+        self.assertEqual(
+            title_map,
+            {"abc12345678": "Opening Theme", "xyz87654321": "Ending Theme"},
+        )
+
+    def test_walk_json_titles_finds_nested_continuation_items(self):
+        from core.playlist import _walk_json_titles
+
+        title_map = {}
+        payload = {
+            "onResponseReceivedActions": [
+                {
+                    "appendContinuationItemsAction": {
+                        "continuationItems": [
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {
+                                            "richItemRenderer": {
+                                                "content": {
+                                                    "playlistVideoRenderer": {
+                                                        "videoId": "cont1234567",
+                                                        "title": {"simpleText": "Track 101"},
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        _walk_json_titles(payload, title_map)
+        self.assertEqual(title_map, {"cont1234567": "Track 101"})
+
+    def test_walk_json_titles_finds_playlist_panel_video_renderer(self):
+        from core.playlist import _walk_json_titles
+
+        title_map = {}
+        payload = {
+            "contents": {
+                "twoColumnWatchNextResults": {
+                    "playlist": {
+                        "playlist": {
+                            "contents": [
+                                {
+                                    "playlistPanelVideoRenderer": {
+                                        "videoId": "panel123456",
+                                        "title": {"simpleText": "Track 250"},
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+        _walk_json_titles(payload, title_map)
+        self.assertEqual(title_map, {"panel123456": "Track 250"})
+
+    def test_pick_best_video_stream_falls_back_to_lower_or_progressive(self):
+        from core.youtube import _pick_best_video_stream
+
+        # Case 1: 1080p missing, 480p adaptive mp4 + only_audio exists
+        mp4_480 = MagicMock(resolution="480p")
+        mp4_360 = MagicMock(resolution="360p")
+        audio_webm = MagicMock(abr="128kbps")
+
+        def filter_adaptive(**kwargs):
+            res = MagicMock()
+            if kwargs.get("resolution") == "1080p" or kwargs.get("mime_type") == "audio/mp4":
+                res.first.return_value = None
+                return res
+            if kwargs.get("only_audio"):
+                res.order_by.return_value.desc.return_value.first.return_value = audio_webm
+                return res
+            if kwargs.get("mime_type") == "video/mp4":
+                res.__iter__.return_value = iter([mp4_360, mp4_480])
+                return res
+            res.__iter__.return_value = iter([])
+            return res
+
+        yt = MagicMock()
+        yt.streams.filter.side_effect = filter_adaptive
+        v, a, desc = _pick_best_video_stream(yt, "1080p")
+        self.assertIs(v, mp4_480)
+        self.assertIs(a, audio_webm)
+        self.assertIn("480p", desc)
+
+        # Case 2: No adaptive streams at all -> progressive MP4
+        prog = MagicMock(resolution="360p")
+
+        def filter_prog(**kwargs):
+            res = MagicMock()
+            res.first.return_value = None
+            res.order_by.return_value.desc.return_value.first.return_value = (
+                prog if kwargs.get("progressive") else None
+            )
+            res.__iter__.return_value = iter([])
+            return res
+
+        yt2 = MagicMock()
+        yt2.streams.filter.side_effect = filter_prog
+        v2, a2, desc2 = _pick_best_video_stream(yt2, "1080p")
+        self.assertIs(v2, prog)
+        self.assertIsNone(a2)
+        self.assertIn("progressive", desc2)
+
+        # Case 3: 1080p missing; 480p mp4 AND 720p webm exist -> must pick 720p webm first
+        webm_720 = MagicMock(resolution="720p")
+
+        def filter_res_priority(**kwargs):
+            res = MagicMock()
+            if kwargs.get("resolution") == "1080p" or kwargs.get("mime_type") == "audio/mp4":
+                res.first.return_value = None
+                return res
+            if kwargs.get("only_audio"):
+                res.order_by.return_value.desc.return_value.first.return_value = audio_webm
+                return res
+            if kwargs.get("mime_type") == "video/mp4":
+                res.__iter__.return_value = iter([mp4_480])
+                return res
+            if kwargs.get("mime_type") == "video/webm":
+                res.__iter__.return_value = iter([webm_720])
+                return res
+            res.__iter__.return_value = iter([])
+            return res
+
+        yt3 = MagicMock()
+        yt3.streams.filter.side_effect = filter_res_priority
+        v3, a3, desc3 = _pick_best_video_stream(yt3, "1080p")
+        self.assertIs(v3, webm_720)
+        self.assertIs(a3, audio_webm)
+        self.assertIn("720p", desc3)
+
+
 if __name__ == "__main__":
     unittest.main()

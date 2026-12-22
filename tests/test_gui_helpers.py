@@ -106,6 +106,48 @@ class UiPolishTests(unittest.TestCase):
                 for p in patches:
                     p.stop()
 
+    def test_playlist_preview_selection_and_reset_on_url_change(self):
+        from PySide6.QtCore import Qt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            window, patches = self._make_window(tmp)
+            try:
+                url = "https://www.youtube.com/playlist?list=PLPREVIEW"
+                items = [
+                    {"url": "https://www.youtube.com/watch?v=11111111111", "title": "First Video"},
+                    {"url": "https://www.youtube.com/watch?v=22222222222", "title": "Second Video"},
+                    {"url": "https://www.youtube.com/watch?v=33333333333", "title": "Third Video"},
+                ]
+                urls_only = [e["url"] for e in items]
+                window.playlist.url.setText(url)
+                window.playlist.set_videos(url, items)
+                self.assertEqual(window.playlist.loaded_url(), url)
+                self.assertEqual(window.playlist.video_list.count(), 3)
+                self.assertEqual(window.playlist.video_list.item(0).text(), "1. First Video")
+                self.assertEqual(window.playlist.video_list.item(0).toolTip(), urls_only[0])
+                self.assertEqual(window.playlist.selected_urls(), urls_only)
+                self.assertIn("3 of 3", window.playlist.count_label.text())
+
+                # Uncheck second item
+                window.playlist.video_list.item(1).setCheckState(Qt.CheckState.Unchecked)
+                self.assertEqual(window.playlist.selected_urls(), [urls_only[0], urls_only[2]])
+                self.assertIn("2 of 3", window.playlist.count_label.text())
+
+                # Select none / all
+                window.playlist.set_all_checked(False)
+                self.assertEqual(window.playlist.selected_urls(), [])
+                window.playlist.set_all_checked(True)
+                self.assertEqual(len(window.playlist.selected_urls()), 3)
+
+                # Changing URL clears stale preview
+                window.playlist.url.setText("https://www.youtube.com/playlist?list=PLOTHER")
+                self.assertEqual(window.playlist.loaded_url(), "")
+                self.assertEqual(window.playlist.video_list.count(), 0)
+            finally:
+                window.close()
+                for p in patches:
+                    p.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
