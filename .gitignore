@@ -7,3 +7,10 @@ __pycache__/
 venv/
 *.DS_Store
 [Tt]humbs.db
+ytlinks.txt
+temp_links.txt
+installer*
+Dragon.spec
+build/
+dist/
+dev_notes*

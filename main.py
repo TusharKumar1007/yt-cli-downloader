@@ -14,6 +14,7 @@ from file_handler import clear_file, save_links_to_text_file
 from gui_selector import file_gui_selection
 from playlist import download_playlist
 from single import donwload_single, yt_without_audio
+from core.errors import DragonError
 from utility import combine, mp4_to_mp3,uptune_audio
 
 init()
@@ -24,24 +25,17 @@ init()
 
 def download_hls_video(hls_url):
     try:
-        # Get user-defined file name
+        from core.ffmpeg_ops import download_hls
+        from utility import determine_output_path
+
         file_name = input("Enter file name: ")
         if not file_name:
             print("Invalid file name. Please provide a valid file name.")
             return
-        file_name = re.sub(r"[^\w\s-]", "_", file_name)
-        # Construct full file path in the downloads folder
-        output_file = os.path.join(
-            os.path.expanduser("~"), "Downloads", f"{file_name}.mp4"
-        )
-        print(f"{Fore.YELLOW}\nDownloading {file_name}...")
-
-        (
-            ffmpeg.input(hls_url)
-            .output(output_file, c="copy")
-            .run(overwrite_output=True, quiet=True)
-        )
+        download_hls(hls_url, file_name, determine_output_path())
         print(f"{Fore.CYAN}Downloaded successfully!")
+    except DragonError:
+        print(f"{Fore.RED}Invalid Url...")
     except ffmpeg.Error as e:
         print(f"{Fore.RED}Invalid Url...")
     except KeyboardInterrupt:

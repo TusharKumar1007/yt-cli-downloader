@@ -1,0 +1,157 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.links import append_temp_link, clear_links, read_links, write_links
+from core.playlist import _unique_watch_urls, _watch_url
+from core.paths import app_data_dir, default_output_dir, get_ffmpeg_path, resource_path
+from core.text import normalize_resolution, sanitize_filename, sanitize_title
+
+
+class CoreTests(unittest.TestCase):
+    def test_sanitize_title_strips_windows_unsafe(self):
+        self.assertEqual(sanitize_title('a<>:"/\\|?*\'b'), "ab")
+
+    def test_sanitize_filename_hls_rules(self):
+        self.assertEqual(sanitize_filename("My Video 1"), "My Video 1")
+        self.assertNotIn("!", sanitize_filename("hi!"))
+
+    def test_normalize_resolution_default_720p(self):
+        self.assertEqual(normalize_resolution(""), "720p")
+        self.assertEqual(normalize_resolution("720"), "720p")
+        self.assertEqual(normalize_resolution("1080p"), "1080p")
+        self.assertEqual(normalize_resolution(" 480 "), "480p")
+
+    def test_links_roundtrip_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "ytlinks.txt"
+            write_links(file, ["https://youtu.be/a", "https://youtu.be/b"])
+            self.assertEqual(read_links(file), ["https://youtu.be/a", "https://youtu.be/b"])
+            clear_links(file)
+            self.assertEqual(read_links(file), [])
+            self.assertEqual(read_links(Path(tmp) / "missing.txt"), [])
+
+    def test_temp_link_append(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "temp_links.txt"
+            append_temp_link(file, "Title", "https://youtu.be/x")
+            self.assertIn("Title --> https://youtu.be/x", file.read_text(encoding="utf-8"))
+
+    def test_output_path_downloads_or_replit(self):
+        path = default_output_dir()
+        self.assertTrue(path.is_dir())
+        with patch.dict(os.environ, {"REPLIT_ENVIRONMENT": "1"}):
+            replit = default_output_dir()
+            self.assertEqual(replit.name, "downloads")
+
+    def test_ffmpeg_path_is_string(self):
+        value = get_ffmpeg_path()
+        self.assertIsInstance(value, str)
+        self.assertTrue("ffmpeg" in value.lower())
+
+    def test_resource_path_dev_assets(self):
+        path = resource_path("assets", "dragon.ico")
+        self.assertEqual(path.name, "dragon.ico")
+        self.assertTrue(path.is_file())
+
+    def test_app_data_not_install_folder(self):
+        path = app_data_dir()
+        self.assertTrue(path.is_dir())
+        self.assertTrue("Dragon" in str(path) or path.name == ".dragon")
+
+    def test_playlist_hrefs_become_unique_watch_urls(self):
+        raw = [
+            "https://www.youtube.com/watch?v=abcdefghijk&list=PLxxxx&index=1",
+            "https://www.youtube.com/watch?v=abcdefghijk&index=2",
+            "/watch?v=lmnopqrstuv",
+            "https://www.youtube.com/playlist?list=PLxxxx",
+        ]
+        self.assertEqual(
+            _unique_watch_urls(raw),
+            [
+                "https://www.youtube.com/watch?v=abcdefghijk",
+                "https://www.youtube.com/watch?v=lmnopqrstuv",
+            ],
+        )
+        self.assertIsNone(_watch_url("https://www.youtube.com/playlist?list=PLxxxx"))
+
+    def test_download_video_fast_retries_on_403_with_alternate_client(self):
+        from core.progress import JobContext
+        from core.youtube import download_video_fast
+
+        clients_tried = []
+
+        def fake_make_yt(url, ctx, client=None):
+            clients_tried.append(client)
+            yt = MagicMock()
+            if client is None:
+                yt.streams.filter.side_effect = HTTPError(url, 403, "Forbidden", {}, None)
+                return yt
+            video_stream = MagicMock(title="Recovered", filesize=1024)
+            audio_stream = MagicMock(filesize=1024)
+            yt.streams.filter.return_value.first.side_effect = [video_stream, audio_stream]
+            return yt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("core.youtube._make_youtube", side_effect=fake_make_yt),
+                patch("core.youtube.combine_video_audio"),
+                patch("core.youtube.delete_files_with_name"),
+            ):
+                title, code = download_video_fast(
+                    "https://www.youtube.com/watch?v=11111111111",
+                    "720p",
+                    output_dir=tmp,
+                    temp_links_path=Path(tmp) / "temp.txt",
+                    ctx=JobContext(),
+                )
+        self.assertEqual((title, code), ("Recovered", 0))
+        self.assertEqual(clients_tried, [None, "ANDROID_VR"])
+
+    def test_download_video_fast_continues_past_extract_error(self):
+        from pytubefix.exceptions import ExtractError
+        from core.progress import JobContext
+        from core.youtube import download_video_fast
+
+        clients_tried = []
+
+        def fake_make_yt(url, ctx, client=None):
+            clients_tried.append(client)
+            yt = MagicMock()
+            if client is None:
+                yt.streams.filter.side_effect = HTTPError(url, 403, "Forbidden", {}, None)
+                return yt
+            if client == "ANDROID_VR":
+                yt.streams.filter.side_effect = ExtractError("cipher failed")
+                return yt
+            video_stream = MagicMock(title="Recovered2", filesize=1024)
+            audio_stream = MagicMock(filesize=1024)
+            yt.streams.filter.return_value.first.side_effect = [video_stream, audio_stream]
+            return yt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("core.youtube._make_youtube", side_effect=fake_make_yt),
+                patch("core.youtube.combine_video_audio"),
+                patch("core.youtube.delete_files_with_name"),
+            ):
+                title, code = download_video_fast(
+                    "https://www.youtube.com/watch?v=11111111111",
+                    "720p",
+                    output_dir=tmp,
+                    temp_links_path=Path(tmp) / "temp.txt",
+                    ctx=JobContext(),
+                )
+        self.assertEqual((title, code), ("Recovered2", 0))
+        self.assertEqual(clients_tried, [None, "ANDROID_VR", "MWEB"])
+
+
+if __name__ == "__main__":
+    unittest.main()
