@@ -8,7 +8,7 @@ from pathlib import Path
 from shutil import which
 
 APP_NAME = "Dragon"
-APP_VERSION = "1.0.2"
+APP_VERSION = "2.0.0"
 APP_AUTHOR = "Tushar Kumar"
 DEV_FFMPEG = Path(r"C:\ffmpeg_for_python\ffmpeg.exe")
 

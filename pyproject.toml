@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yt-cli-downloader"
-version = "1.0.2"
+version = "2.0.0"
 description = "A Python CLI tool to download YouTube videos and playlists with multiple options including audio-only mode and up to 4K resolution. Simply provide a YouTube video or playlist link and enjoy fast downloads. Actively being developed; user reviews are welcome."
 readme = "README.md"
 requires-python = ">=3.11"

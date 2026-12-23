@@ -7,7 +7,7 @@ GUI lives in `gui/` + `gui_app.py`. **CLI source files were not modified.** Chec
 **App identity**
 
 - [x] App name: Dragon
-- [x] Version: `1.0.2` (`pyproject.toml`)
+- [x] Version: `2.0.0` (`pyproject.toml`)
 - [x] License: MIT
 - [x] Author: Tushar Kumar
 
