@@ -18,26 +18,42 @@ from core.text import sanitize_filename
 logger = logging.getLogger("dragon")
 
 
+def _hidden_subprocess_kwargs() -> dict:
+    """Suppress console windows when spawning FFmpeg from a windowed Windows GUI build."""
+    if os.name != "nt":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = subprocess.SW_HIDE
+    return {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        "startupinfo": startupinfo,
+    }
+
+
 def _run_ffmpeg(stream, cmd: str, ctx: JobContext | None = None, output_path: str | None = None) -> None:
-    """Run an ffmpeg-python stream, terminating the subprocess promptly if ctx is cancelled."""
-    if ctx is None or ctx.cancel is None:
-        stream.run(cmd=cmd, quiet=True)
-        return
-    ctx.check()
+    """Run an ffmpeg-python stream silently (no console window), terminating promptly if cancelled."""
+    if ctx is not None:
+        ctx.check()
     args = stream.compile(cmd=cmd)
+    hidden = _hidden_subprocess_kwargs()
     with tempfile.TemporaryFile() as stderr_file:
         proc = subprocess.Popen(
             args,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=stderr_file,
+            **hidden,
         )
         try:
-            while proc.poll() is None:
-                if ctx.cancel.wait(0.1):
-                    _terminate_process(proc)
-                    _safe_remove(output_path)
-                    raise CancelledError("Cancelled")
+            if ctx is None or ctx.cancel is None:
+                proc.wait()
+            else:
+                while proc.poll() is None:
+                    if ctx.cancel.wait(0.1):
+                        _terminate_process(proc)
+                        _safe_remove(output_path)
+                        raise CancelledError("Cancelled")
         except CancelledError:
             raise
         except Exception:

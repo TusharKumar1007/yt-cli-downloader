@@ -19,6 +19,8 @@ from core.paths import (
     is_frozen,
     links_file_gui as links_file_default,
     log_file_path,
+    logo_png_path,
+    logo_svg_path,
     resource_path,
     temp_links_file_gui as temp_links_file,
 )
@@ -38,6 +40,8 @@ __all__ = [
     "is_frozen",
     "links_file_default",
     "log_file_path",
+    "logo_png_path",
+    "logo_svg_path",
     "resource_path",
     "setup_environment",
     "setup_logging",

@@ -70,3 +70,15 @@ def save_last_url(url: str) -> None:
     store = settings()
     store.setValue("forms/last_url", url)
     store.sync()
+
+
+def load_error_mode() -> str:
+    value = str(settings().value("ui/error_mode", "user") or "user").lower()
+    return value if value in ("user", "developer") else "user"
+
+
+def save_error_mode(mode: str) -> None:
+    clean = mode if mode in ("user", "developer") else "user"
+    store = settings()
+    store.setValue("ui/error_mode", clean)
+    store.sync()

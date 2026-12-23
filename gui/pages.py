@@ -3,10 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -17,12 +19,13 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from gui.bootstrap import APP_AUTHOR, APP_NAME, APP_VERSION, get_ffmpeg_path, log_file_path
+from gui.bootstrap import APP_AUTHOR, APP_NAME, APP_VERSION, get_ffmpeg_path, log_file_path, logo_png_path
 from gui.settings_store import last_links_file, last_url, save_links_file
 from gui.widgets import PathRow
 
@@ -480,19 +483,42 @@ class ToolsPage(QWidget):
 class SettingsPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(2, 2, 10, 6)
+        layout.setSpacing(12)
         layout.addWidget(_page_header("Settings", "Customize appearance, inspect runtime paths, and view app details."))
+
         box = QGroupBox("Appearance")
         form = QFormLayout(box)
-        form.setSpacing(10)
+        form.setContentsMargins(14, 18, 14, 14)
+        form.setVerticalSpacing(10)
+        form.setHorizontalSpacing(14)
         self.theme = QComboBox()
         self.theme.addItems(["dark", "light"])
+        self.theme.setMinimumHeight(32)
         form.addRow("Theme", self.theme)
+        self.error_mode = QComboBox()
+        self.error_mode.addItem("General user (simple errors)", "user")
+        self.error_mode.addItem("Developer (detailed errors & retries)", "developer")
+        self.error_mode.setMinimumHeight(32)
+        form.addRow("Error display", self.error_mode)
+        form.addRow("", _hint("Full technical logs are always saved to the log file below."))
         layout.addWidget(box)
+
         paths = QGroupBox("Runtime")
         pform = QFormLayout(paths)
-        pform.setSpacing(10)
+        pform.setContentsMargins(14, 18, 14, 14)
+        pform.setVerticalSpacing(10)
+        pform.setHorizontalSpacing(14)
         ffmpeg_path = get_ffmpeg_path()
         self.ffmpeg_label = QLabel(ffmpeg_path)
         self.ffmpeg_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -507,17 +533,43 @@ class SettingsPage(QWidget):
         self.log_label.setWordWrap(True)
         pform.addRow("Log file", self.log_label)
         layout.addWidget(paths)
+
         about = QGroupBox("About")
         aform = QVBoxLayout(about)
-        aform.setSpacing(6)
-        aform.addWidget(QLabel(f"{APP_NAME} {APP_VERSION}"))
-        aform.addWidget(QLabel(f"Author: {APP_AUTHOR}"))
+        aform.setContentsMargins(14, 18, 14, 14)
+        aform.setSpacing(8)
+        about_head = QHBoxLayout()
+        about_head.setContentsMargins(0, 0, 0, 0)
+        about_head.setSpacing(12)
+        png = logo_png_path()
+        if png.is_file():
+            logo_lbl = QLabel()
+            logo_lbl.setPixmap(
+                QPixmap(str(png)).scaled(
+                    48,
+                    48,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+            about_head.addWidget(logo_lbl)
+        about_meta = QVBoxLayout()
+        about_meta.setSpacing(2)
+        about_meta.addWidget(QLabel(f"{APP_NAME} {APP_VERSION}"))
+        about_meta.addWidget(QLabel(f"Author: {APP_AUTHOR}"))
+        about_head.addLayout(about_meta)
+        about_head.addStretch()
+        aform.addLayout(about_head)
         aform.addWidget(_hint("Desktop interface for the Dragon YouTube downloader. CLI mode (python main.py) remains unchanged."))
         self.help_btn = QPushButton("About Dragon")
         self.help_btn.setObjectName("secondary")
+        self.help_btn.setMinimumHeight(34)
         aform.addWidget(self.help_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(about)
+
         layout.addStretch()
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
 
 
 def confirm_clear(parent) -> bool:

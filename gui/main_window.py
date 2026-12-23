@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -29,6 +29,7 @@ from gui.bootstrap import (
     APP_VERSION,
     default_output_dir,
     icon_path,
+    logo_png_path,
     temp_links_file,
 )
 from gui.pages import (
@@ -62,8 +63,10 @@ from gui.services import (
 )
 from gui.settings_store import (
     last_output_dir,
+    load_error_mode,
     load_geometry,
     load_theme,
+    save_error_mode,
     save_geometry,
     save_last_url,
     save_output_dir,
@@ -94,6 +97,7 @@ class MainWindow(QMainWindow):
         self.jobs = JobManager()
         self._last_result_path: str | None = None
         self._theme = load_theme()
+        self._error_mode = load_error_mode()
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -111,9 +115,19 @@ class MainWindow(QMainWindow):
         brand_row = QHBoxLayout()
         brand_row.setContentsMargins(8, 0, 8, 6)
         brand_row.setSpacing(8)
-        if ico.is_file():
-            icon_lbl = QLabel()
-            icon_lbl.setPixmap(QIcon(str(ico)).pixmap(28, 28))
+        png = logo_png_path()
+        icon_lbl = QLabel()
+        if png.is_file():
+            pix = QPixmap(str(png)).scaled(
+                32,
+                32,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            icon_lbl.setPixmap(pix)
+            brand_row.addWidget(icon_lbl)
+        elif ico.is_file():
+            icon_lbl.setPixmap(QIcon(str(ico)).pixmap(32, 32))
             brand_row.addWidget(icon_lbl)
         brand_text = QVBoxLayout()
         brand_text.setSpacing(0)
@@ -253,6 +267,8 @@ class MainWindow(QMainWindow):
         self._load_batch_file()
         self._refresh_temp_log()
         self.settings_page.theme.setCurrentText(self._theme)
+        mode_idx = self.settings_page.error_mode.findData(self._error_mode)
+        self.settings_page.error_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
         geom = load_geometry()
         if geom:
             self.restoreGeometry(geom)
@@ -289,6 +305,7 @@ class MainWindow(QMainWindow):
         self.tools.refresh_log_btn.clicked.connect(self._refresh_temp_log)
         self.tools.copy_log_btn.clicked.connect(self._copy_temp_log)
         self.settings_page.theme.currentTextChanged.connect(self._change_theme)
+        self.settings_page.error_mode.currentIndexChanged.connect(self._change_error_mode)
         self.settings_page.help_btn.clicked.connect(self._about)
         self.cancel_btn.clicked.connect(self._cancel)
         self.open_folder_btn.clicked.connect(self._open_output_folder)
@@ -298,11 +315,24 @@ class MainWindow(QMainWindow):
         self.save_btn.clicked.connect(self._export_log)
         self.open_btn.clicked.connect(self._open_result)
 
+    def _format_log_for_mode(self, text: str) -> str | None:
+        if self._error_mode == "developer":
+            return text
+        if text.startswith("Client ") and "Retrying with " in text:
+            return None
+        if text.startswith("Skipped ") and " (" in text and not text.endswith("(no suitable stream found)."):
+            prefix = text.split(" (", 1)[0]
+            return f"{prefix} (skipped — video unavailable or failed)."
+        return text
+
     def _append_log(self, text: str) -> None:
-        self.log.appendPlainText(text)
-        self.statusBar().showMessage(text[:120])
-        if text.startswith(("Downloading ", "Merging ", "Converting ", "Re-encoding ", "Reading playlist")):
-            self.result_label.setText(text)
+        display = self._format_log_for_mode(text)
+        if display is None:
+            return
+        self.log.appendPlainText(display)
+        self.statusBar().showMessage(display[:120])
+        if display.startswith(("Downloading ", "Merging ", "Converting ", "Re-encoding ", "Reading playlist")):
+            self.result_label.setText(display)
 
     def _task_buttons(self) -> list[QPushButton]:
         return [
@@ -445,6 +475,11 @@ class MainWindow(QMainWindow):
         apply_theme(app, theme)
         save_theme(theme)
         self._theme = theme
+
+    def _change_error_mode(self, _index: int) -> None:
+        mode = str(self.settings_page.error_mode.currentData() or "user")
+        self._error_mode = mode if mode in ("user", "developer") else "user"
+        save_error_mode(self._error_mode)
 
     def _about(self) -> None:
         QMessageBox.about(
@@ -770,6 +805,17 @@ class MainWindow(QMainWindow):
 
 
 def run() -> int:
+    import os
+
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                f"TusharKumar.{APP_NAME}.{APP_VERSION}"
+            )
+        except Exception:
+            pass
     app = QApplication.instance() or QApplication([])
     apply_theme(app, load_theme())
     ico = icon_path()

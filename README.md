@@ -14,7 +14,8 @@ Both the **GUI** (`python gui_app.py`) and the original **CLI** (`python main.py
 - **Resilient playlists** — if a single video fails (HTTP 403, unavailable, or extraction error), it is logged, skipped, and summarized so the rest of the playlist finishes.
 - **Real cancellation** — cancels active stream downloads, playlist fetching/pagination, and running FFmpeg subprocesses cleanly while preserving completed downloads.
 - **Media tools** — convert local MP4 to MP3, re-encode MP3 to 192 kbps, download HLS (`.m3u8`) streams, and combine separate video/audio files.
-- **Dark & light themes** with persistent settings stored in `%LOCALAPPDATA%\Dragon` (Windows) or `~/.dragon` (Linux/macOS).
+- **Dark & light themes** with persistent settings stored in `%LOCALAPPDATA%\Dragon` (Windows) or `~/.dragon` (Linux/macOS), plus a **General user / Developer** error display mode.
+- **Silent background FFmpeg** — no flashing console window during merging or conversion on Windows.
 
 ## Project Structure
 
@@ -24,7 +25,7 @@ Both the **GUI** (`python gui_app.py`) and the original **CLI** (`python main.py
 ├── cli/                   # Interactive CLI modules (incl. Tkinter file picker)
 ├── core/                  # Shared backend (YouTube, playlist, FFmpeg, progress, paths)
 ├── gui/                   # PySide6 desktop GUI
-├── assets/                # Application icon (dragon.ico)
+├── assets/                # Application branding (dragon.ico, dragon.png, dragon.svg)
 ├── scripts/               # Icon helper (make_icon.py)
 ├── tests/                 # Unit & offscreen Qt tests
 ├── requirements.txt       # Shared / CLI dependencies

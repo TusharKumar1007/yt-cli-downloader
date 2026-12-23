@@ -72,8 +72,11 @@ class Job(QRunnable):
             if self.cancel_event.is_set():
                 self.signals.failed.emit("Cancelled.")
             else:
+                from gui.settings_store import load_error_mode
+
+                dev_mode = load_error_mode() == "developer"
                 logger.error("Worker error\n%s", traceback.format_exc())
-                self.signals.failed.emit(friendly_pytube_error(exc))
+                self.signals.failed.emit(friendly_pytube_error(exc, dev_mode=dev_mode))
         finally:
             restore_stdio(stdout, stderr)
             unbind_job()

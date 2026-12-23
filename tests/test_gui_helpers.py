@@ -14,11 +14,16 @@ from gui.bootstrap import app_data_dir, get_ffmpeg_path, resource_path
 
 class HelperTests(unittest.TestCase):
     def test_gui_helpers_delegate_to_core(self):
+        from gui.bootstrap import icon_path, logo_png_path, logo_svg_path
+
         self.assertEqual(sanitize_title('a<>:"/\\|?*\'b'), "ab")
         self.assertNotIn("!", sanitize_filename("hi!"))
         self.assertTrue(app_data_dir().is_dir())
         self.assertIsInstance(get_ffmpeg_path(), str)
-        self.assertTrue(resource_path("assets", "dragon.ico").is_file())
+        self.assertTrue(icon_path().is_file())
+        self.assertTrue(logo_png_path().is_file())
+        self.assertTrue(logo_svg_path().is_file())
+        self.assertGreater(icon_path().stat().st_size, 1000)
 
 
 class UiPolishTests(unittest.TestCase):
@@ -45,6 +50,8 @@ class UiPolishTests(unittest.TestCase):
             patch("gui.main_window.save_geometry"),
             patch("gui.main_window.load_geometry", return_value=None),
             patch("gui.main_window.temp_links_file", return_value=temp_log),
+            patch("gui.main_window.load_error_mode", return_value="user"),
+            patch("gui.main_window.save_error_mode"),
             patch("gui.pages.last_links_file", return_value=str(links)),
             patch("gui.pages.save_links_file"),
         ]
@@ -58,6 +65,9 @@ class UiPolishTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             window, patches = self._make_window(tmp)
             try:
+                # Window icon loaded from new dragon.ico
+                self.assertFalse(window.windowIcon().isNull())
+
                 # SinglePage play-after only enabled in High Quality mode
                 self.assertFalse(window.single.open_after.isEnabled())
                 window.single.more.setChecked(True)
@@ -143,6 +153,45 @@ class UiPolishTests(unittest.TestCase):
                 window.playlist.url.setText("https://www.youtube.com/playlist?list=PLOTHER")
                 self.assertEqual(window.playlist.loaded_url(), "")
                 self.assertEqual(window.playlist.video_list.count(), 0)
+            finally:
+                window.close()
+                for p in patches:
+                    p.stop()
+
+    def test_error_display_modes_user_vs_developer(self):
+        from urllib.error import HTTPError
+        from gui.services import friendly_pytube_error
+
+        err = HTTPError("https://example.com", 403, "Forbidden", {}, None)
+        user_msg = friendly_pytube_error(err, dev_mode=False)
+        dev_msg = friendly_pytube_error(err, dev_mode=True)
+        self.assertNotIn("HTTPError", user_msg)
+        self.assertNotIn("pip install", user_msg)
+        self.assertIn("403", dev_msg)
+        self.assertIn("pytubefix", dev_msg)
+
+        generic_user = friendly_pytube_error(RuntimeError("internal boom"), dev_mode=False)
+        generic_dev = friendly_pytube_error(RuntimeError("internal boom"), dev_mode=True)
+        self.assertNotIn("internal boom", generic_user)
+        self.assertIn("RuntimeError: internal boom", generic_dev)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            window, patches = self._make_window(tmp)
+            try:
+                # User mode hides low-level retry noise and simplifies skip error text
+                window._error_mode = "user"
+                self.assertIsNone(window._format_log_for_mode("Client default failed (HTTPError). Retrying with ANDROID_VR..."))
+                self.assertEqual(
+                    window._format_log_for_mode("Skipped 5/455 (RegexMatchError: cipher not found)"),
+                    "Skipped 5/455 (skipped — video unavailable or failed).",
+                )
+
+                # Developer mode preserves full diagnostic details
+                window._error_mode = "developer"
+                retry_line = "Client default failed (HTTPError). Retrying with ANDROID_VR..."
+                skip_line = "Skipped 5/455 (RegexMatchError: cipher not found)"
+                self.assertEqual(window._format_log_for_mode(retry_line), retry_line)
+                self.assertEqual(window._format_log_for_mode(skip_line), skip_line)
             finally:
                 window.close()
                 for p in patches:

@@ -107,7 +107,7 @@ def combine_files(video_path: str, audio_path: str, output_dir: str) -> str:
         raise DragonError("Select a valid video file.")
     if not audio_path or not Path(audio_path).is_file():
         raise DragonError("Select a valid audio file.")
-    return combine_video_audio(video_path, audio_path, output_dir)
+    return combine_video_audio(video_path, audio_path, output_dir, ctx=_ctx())
 
 
 def open_file(path: str) -> None:
@@ -115,27 +115,33 @@ def open_file(path: str) -> None:
         open_mp4_file(path)
 
 
-def friendly_pytube_error(exc: BaseException) -> str:
+def friendly_pytube_error(exc: BaseException, dev_mode: bool = False) -> str:
     from urllib.error import HTTPError
 
     from pytubefix.exceptions import AgeRestrictedError, ExtractError, VideoUnavailable
 
+    if isinstance(exc, CancelledError):
+        return "Cancelled."
     if isinstance(exc, HTTPError) and exc.code == 403:
-        return (
-            "YouTube blocked this download (HTTP 403 Forbidden). "
-            "Try updating pytubefix (pip install --upgrade pytubefix) or try again later."
-        )
+        if dev_mode:
+            return (
+                f"HTTP 403 Forbidden ({exc}). YouTube blocked this request — "
+                "try updating pytubefix (pip install --upgrade pytubefix) or switching client."
+            )
+        return "YouTube blocked this download right now. Please try again later."
     if isinstance(exc, AgeRestrictedError):
         return "This video is age-restricted and cannot be downloaded."
     if isinstance(exc, ExtractError):
-        return "There was an error extracting video data. Please check your network connection."
+        if dev_mode:
+            return f"ExtractError: {exc} (check network connection or update pytubefix)."
+        return "Could not extract video data. Please check your internet connection and try again."
     if isinstance(exc, VideoUnavailable):
         return "This video is not available. It may have been removed or made private."
     if isinstance(exc, RegexMatchError):
-        return "Invalid URL."
-    if isinstance(exc, CancelledError):
-        return "Cancelled."
+        return "Invalid YouTube URL."
     if isinstance(exc, DragonError):
         return str(exc)
     logger.exception("Operation failed")
-    return str(exc) or exc.__class__.__name__
+    if dev_mode:
+        return f"{exc.__class__.__name__}: {exc}"
+    return "Something went wrong. Please try again or check the log file."

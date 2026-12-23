@@ -81,6 +81,14 @@ def icon_path() -> Path:
     return resource_path("assets", "dragon.ico")
 
 
+def logo_png_path() -> Path:
+    return resource_path("assets", "dragon.png")
+
+
+def logo_svg_path() -> Path:
+    return resource_path("assets", "dragon.svg")
+
+
 def default_output_dir() -> Path:
     if "REPLIT_ENVIRONMENT" in os.environ:
         path = project_root() / "downloads"

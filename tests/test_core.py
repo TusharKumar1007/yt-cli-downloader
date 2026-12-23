@@ -207,6 +207,26 @@ class CoreTests(unittest.TestCase):
             self.assertIs(mock_run.call_args_list[0].kwargs["ctx"], ctx)
             self.assertIs(mock_run.call_args_list[1].kwargs["ctx"], ctx)
 
+    def test_run_ffmpeg_hides_console_window_on_windows(self):
+        import subprocess
+        from core.ffmpeg_ops import _hidden_subprocess_kwargs, _run_ffmpeg
+
+        kwargs = _hidden_subprocess_kwargs()
+        if os.name == "nt":
+            self.assertEqual(kwargs.get("creationflags"), subprocess.CREATE_NO_WINDOW)
+            self.assertIsNotNone(kwargs.get("startupinfo"))
+            self.assertEqual(kwargs["startupinfo"].wShowWindow, subprocess.SW_HIDE)
+
+        fake_stream = MagicMock()
+        fake_stream.compile.return_value = ["ffmpeg", "-version"]
+        fake_proc = MagicMock(returncode=0)
+        fake_proc.poll.return_value = 0
+        with patch("core.ffmpeg_ops.subprocess.Popen", return_value=fake_proc) as mock_popen:
+            _run_ffmpeg(fake_stream, cmd="ffmpeg", ctx=None)
+        if os.name == "nt":
+            self.assertEqual(mock_popen.call_args.kwargs.get("creationflags"), subprocess.CREATE_NO_WINDOW)
+            self.assertIn("startupinfo", mock_popen.call_args.kwargs)
+
 
     def test_record_titles_from_playlist_items(self):
         from core.playlist import _record_titles_from_items
