@@ -5,8 +5,8 @@ os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 from colorama import Fore, init
 
-from audio import download_audio
-from batch import download_batch
+from cli.audio import download_audio
+from cli.batch import download_batch
 from core.errors import DragonError
 from core.playlist import fetch_playlist_urls
 from core.progress import JobContext

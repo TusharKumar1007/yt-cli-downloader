@@ -4,7 +4,7 @@ from core.errors import DragonError
 from core.progress import JobContext
 from core.youtube import download_audio as _download_audio
 from core.youtube import list_audio_streams
-from utility import determine_output_path
+from cli.utility import determine_output_path
 
 init()
 

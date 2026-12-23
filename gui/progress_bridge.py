@@ -82,7 +82,7 @@ def patched_on_progress(stream, chunk: bytes, bytes_remaining: int) -> None:
 
 
 def patch_downloader_progress() -> None:
-    import downloader
+    from cli import downloader
     import time as _time
 
     downloader.on_progress = patched_on_progress

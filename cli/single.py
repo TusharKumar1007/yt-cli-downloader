@@ -1,14 +1,14 @@
 import os
 import re
-from downloader import (
+from cli.downloader import (
     download_video_with_user_choice_single,
     download_video_with_user_choice_single_fast,
 )
-from resolution import get_available_resolutions, get_available_resolutions_fast
+from cli.resolution import get_available_resolutions, get_available_resolutions_fast
 from colorama import init, Fore
 from pytubefix import YouTube
 from pytubefix.cli import on_progress
-from utility import determine_output_path, open_mp4_file
+from cli.utility import determine_output_path, open_mp4_file
 
 init()
 # ------------------------------------------------------------------------------------------------------

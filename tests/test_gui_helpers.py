@@ -8,8 +8,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from core.text import sanitize_filename, sanitize_title
 from gui.bootstrap import app_data_dir, get_ffmpeg_path, resource_path
-from gui.textutil import sanitize_filename, sanitize_title
 
 
 class HelperTests(unittest.TestCase):

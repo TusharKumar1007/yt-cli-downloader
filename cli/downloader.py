@@ -4,7 +4,7 @@ from core.errors import DragonError
 from core.paths import temp_links_file_cli
 from core.progress import JobContext
 from core.youtube import download_video_fast, download_video_more_res
-from utility import determine_output_path
+from cli.utility import determine_output_path
 
 init()
 

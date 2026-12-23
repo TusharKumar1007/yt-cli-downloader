@@ -6,7 +6,7 @@ from core.ffmpeg_ops import delete_files_with_name as _delete
 from core.ffmpeg_ops import open_mp4_file as _open
 from core.ffmpeg_ops import uptune_mp3 as _uptune
 from core.paths import default_output_dir
-from gui_selector import file_gui_selection
+from cli.file_picker import file_gui_selection
 
 init()
 

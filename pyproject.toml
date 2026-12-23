@@ -19,8 +19,12 @@ dependencies = [
   "pytubefix",
   "selenium",
   "ffmpeg-python",
-  "PySide6",
   "tqdm"
+]
+
+[project.optional-dependencies]
+gui = [
+  "PySide6"
 ]
 
 [project.urls]

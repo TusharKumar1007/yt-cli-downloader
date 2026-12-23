@@ -8,14 +8,14 @@ import os
 import re
 import ffmpeg
 from colorama import init, Fore
-from audio import download_audio
-from batch import download_batch, fetch_links_from_text_file
-from file_handler import clear_file, save_links_to_text_file
-from gui_selector import file_gui_selection
-from playlist import download_playlist
-from single import donwload_single, yt_without_audio
+from cli.audio import download_audio
+from cli.batch import download_batch, fetch_links_from_text_file
+from cli.file_handler import clear_file, save_links_to_text_file
+from cli.file_picker import file_gui_selection
+from cli.playlist import download_playlist
+from cli.single import donwload_single, yt_without_audio
 from core.errors import DragonError
-from utility import combine, mp4_to_mp3,uptune_audio
+from cli.utility import combine, mp4_to_mp3, uptune_audio
 
 init()
 
@@ -26,7 +26,7 @@ init()
 def download_hls_video(hls_url):
     try:
         from core.ffmpeg_ops import download_hls
-        from utility import determine_output_path
+        from cli.utility import determine_output_path
 
         file_name = input("Enter file name: ")
         if not file_name:

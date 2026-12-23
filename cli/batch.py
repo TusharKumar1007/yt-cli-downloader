@@ -6,7 +6,7 @@ from core.paths import links_file_cli
 from core.progress import JobContext
 from core.text import normalize_resolution
 from core.youtube import download_batch_videos
-from utility import determine_output_path
+from cli.utility import determine_output_path
 
 init()
 
@@ -16,7 +16,7 @@ def fetch_links_from_text_file():
 
 
 def download_video_with_user_choice_batch(video_url, output_path, default_res):
-    from downloader import download_video_with_user_choice_single_fast
+    from cli.downloader import download_video_with_user_choice_single_fast
 
     return download_video_with_user_choice_single_fast(video_url, default_res)
 

@@ -1,3 +1,2 @@
+-r requirements.txt
 PySide6
-# CLI deps remain in requirement.txt
--r requirement.txt

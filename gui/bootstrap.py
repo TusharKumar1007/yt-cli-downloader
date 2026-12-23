@@ -75,14 +75,8 @@ def install_excepthook(logger: logging.Logger) -> None:
 
 
 def apply_cli_runtime_patches(output_dir: str | None = None) -> None:
-    import config
-
-    ffmpeg = get_ffmpeg_path()
-    config.ffmpeg_path = ffmpeg
-    from pathlib import Path
-
-    out = str(Path(output_dir) if output_dir else default_output_dir())
-    config.mach_output_path = out
+    """Kept as a no-op hook; paths are resolved via core.paths."""
+    return None
 
 
 def setup_environment() -> logging.Logger:
