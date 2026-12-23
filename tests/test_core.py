@@ -1,0 +1,374 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.links import append_temp_link, clear_links, read_links, write_links
+from core.playlist import _unique_watch_urls, _watch_url
+from core.paths import app_data_dir, default_output_dir, get_ffmpeg_path, resource_path
+from core.text import normalize_resolution, sanitize_filename, sanitize_title
+
+
+class CoreTests(unittest.TestCase):
+    def test_sanitize_title_strips_windows_unsafe(self):
+        self.assertEqual(sanitize_title('a<>:"/\\|?*\'b'), "ab")
+
+    def test_sanitize_filename_hls_rules(self):
+        self.assertEqual(sanitize_filename("My Video 1"), "My Video 1")
+        self.assertNotIn("!", sanitize_filename("hi!"))
+
+    def test_normalize_resolution_default_720p(self):
+        self.assertEqual(normalize_resolution(""), "720p")
+        self.assertEqual(normalize_resolution("720"), "720p")
+        self.assertEqual(normalize_resolution("1080p"), "1080p")
+        self.assertEqual(normalize_resolution(" 480 "), "480p")
+
+    def test_links_roundtrip_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "ytlinks.txt"
+            write_links(file, ["https://youtu.be/a", "https://youtu.be/b"])
+            self.assertEqual(read_links(file), ["https://youtu.be/a", "https://youtu.be/b"])
+            clear_links(file)
+            self.assertEqual(read_links(file), [])
+            self.assertEqual(read_links(Path(tmp) / "missing.txt"), [])
+
+    def test_temp_link_append(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "temp_links.txt"
+            append_temp_link(file, "Title", "https://youtu.be/x")
+            self.assertIn("Title --> https://youtu.be/x", file.read_text(encoding="utf-8"))
+
+    def test_output_path_downloads_or_replit(self):
+        path = default_output_dir()
+        self.assertTrue(path.is_dir())
+        with patch.dict(os.environ, {"REPLIT_ENVIRONMENT": "1"}):
+            replit = default_output_dir()
+            self.assertEqual(replit.name, "downloads")
+
+    def test_ffmpeg_path_is_string(self):
+        value = get_ffmpeg_path()
+        self.assertIsInstance(value, str)
+        self.assertTrue("ffmpeg" in value.lower())
+
+    def test_resource_path_dev_assets(self):
+        path = resource_path("assets", "dragon.ico")
+        self.assertEqual(path.name, "dragon.ico")
+        self.assertTrue(path.is_file())
+
+    def test_app_data_not_install_folder(self):
+        path = app_data_dir()
+        self.assertTrue(path.is_dir())
+        self.assertTrue("Dragon" in str(path) or path.name == ".dragon")
+
+    def test_playlist_hrefs_become_unique_watch_urls(self):
+        raw = [
+            "https://www.youtube.com/watch?v=abcdefghijk&list=PLxxxx&index=1",
+            "https://www.youtube.com/watch?v=abcdefghijk&index=2",
+            "/watch?v=lmnopqrstuv",
+            "https://www.youtube.com/playlist?list=PLxxxx",
+        ]
+        self.assertEqual(
+            _unique_watch_urls(raw),
+            [
+                "https://www.youtube.com/watch?v=abcdefghijk",
+                "https://www.youtube.com/watch?v=lmnopqrstuv",
+            ],
+        )
+        self.assertIsNone(_watch_url("https://www.youtube.com/playlist?list=PLxxxx"))
+
+    def test_download_video_fast_retries_on_403_with_alternate_client(self):
+        from core.progress import JobContext
+        from core.youtube import download_video_fast
+
+        clients_tried = []
+
+        def fake_make_yt(url, ctx, client=None):
+            clients_tried.append(client)
+            yt = MagicMock()
+            if client is None:
+                yt.streams.filter.side_effect = HTTPError(url, 403, "Forbidden", {}, None)
+                return yt
+            video_stream = MagicMock(title="Recovered", filesize=1024)
+            audio_stream = MagicMock(filesize=1024)
+            yt.streams.filter.return_value.first.side_effect = [video_stream, audio_stream]
+            return yt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("core.youtube._make_youtube", side_effect=fake_make_yt),
+                patch("core.youtube.combine_video_audio"),
+                patch("core.youtube.delete_files_with_name"),
+            ):
+                title, code = download_video_fast(
+                    "https://www.youtube.com/watch?v=11111111111",
+                    "720p",
+                    output_dir=tmp,
+                    temp_links_path=Path(tmp) / "temp.txt",
+                    ctx=JobContext(),
+                )
+        self.assertEqual((title, code), ("Recovered", 0))
+        self.assertEqual(clients_tried, [None, "ANDROID_VR"])
+
+    def test_download_video_fast_continues_past_extract_error(self):
+        from pytubefix.exceptions import ExtractError
+        from core.progress import JobContext
+        from core.youtube import download_video_fast
+
+        clients_tried = []
+
+        def fake_make_yt(url, ctx, client=None):
+            clients_tried.append(client)
+            yt = MagicMock()
+            if client is None:
+                yt.streams.filter.side_effect = HTTPError(url, 403, "Forbidden", {}, None)
+                return yt
+            if client == "ANDROID_VR":
+                yt.streams.filter.side_effect = ExtractError("cipher failed")
+                return yt
+            video_stream = MagicMock(title="Recovered2", filesize=1024)
+            audio_stream = MagicMock(filesize=1024)
+            yt.streams.filter.return_value.first.side_effect = [video_stream, audio_stream]
+            return yt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("core.youtube._make_youtube", side_effect=fake_make_yt),
+                patch("core.youtube.combine_video_audio"),
+                patch("core.youtube.delete_files_with_name"),
+            ):
+                title, code = download_video_fast(
+                    "https://www.youtube.com/watch?v=11111111111",
+                    "720p",
+                    output_dir=tmp,
+                    temp_links_path=Path(tmp) / "temp.txt",
+                    ctx=JobContext(),
+                )
+        self.assertEqual((title, code), ("Recovered2", 0))
+        self.assertEqual(clients_tried, [None, "ANDROID_VR", "MWEB"])
+
+    def test_batch_skips_failed_video_and_continues(self):
+        from core.errors import DragonError
+        from core.progress import JobContext
+        from core.youtube import download_batch_videos
+
+        logs = []
+
+        def fake_dl(url, res, out, temp_path, ctx):
+            if "22222222222" in url:
+                raise DragonError("Blocked across clients")
+            return f"Title_{url[-1]}", 0
+
+        urls = [
+            "https://www.youtube.com/watch?v=11111111111",
+            "https://www.youtube.com/watch?v=22222222222",
+            "https://www.youtube.com/watch?v=33333333333",
+        ]
+        with patch("core.youtube.download_video_fast", side_effect=fake_dl):
+            results = download_batch_videos(urls, "720p", ctx=JobContext(log=logs.append))
+
+        self.assertEqual(len(results), 2)
+        self.assertTrue(any("Skipped 2/3" in m for m in logs))
+        self.assertTrue(any("Summary: 2 downloaded, 1 skipped/failed." in m for m in logs))
+
+    def test_progress_reports_speed_and_eta(self):
+        from core.progress import JobContext, pytube_progress
+
+        reports = []
+        cb = pytube_progress(JobContext(progress=lambda d, t, e: reports.append((d, t, e))))
+        stream = MagicMock(filesize=10_000_000)
+        with patch("core.progress.time.monotonic", side_effect=[100.0, 102.0]):
+            cb(stream, b"x", 10_000_000)
+            cb(stream, b"x", 6_000_000)
+        self.assertIn("MB left", reports[0][2])
+        self.assertIn("2.00 MB/s", reports[1][2])
+        self.assertIn("3s left", reports[1][2])
+
+    def test_convert_and_uptune_route_through_run_ffmpeg_with_ctx(self):
+        import threading
+        from core.ffmpeg_ops import convert_mp4_to_mp3, uptune_mp3
+        from core.progress import JobContext
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_mp4 = Path(tmp) / "clip.mp4"
+            src_mp4.write_bytes(b"mp4")
+            src_mp3 = Path(tmp) / "song.mp3"
+            src_mp3.write_bytes(b"mp3")
+            ctx = JobContext(cancel=threading.Event())
+            with patch("core.ffmpeg_ops._run_ffmpeg") as mock_run:
+                convert_mp4_to_mp3(str(src_mp4), "out", False, tmp, ctx=ctx)
+                uptune_mp3(str(src_mp3), tmp, ctx=ctx)
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertIs(mock_run.call_args_list[0].kwargs["ctx"], ctx)
+            self.assertIs(mock_run.call_args_list[1].kwargs["ctx"], ctx)
+
+
+    def test_record_titles_from_playlist_items(self):
+        from core.playlist import _record_titles_from_items
+
+        title_map = {}
+        raw = [
+            {
+                "playlistVideoRenderer": {
+                    "videoId": "abc12345678",
+                    "title": {"runs": [{"text": "Opening Theme"}]},
+                }
+            },
+            {
+                "lockupViewModel": {
+                    "contentId": "xyz87654321",
+                    "metadata": {
+                        "lockupMetadataViewModel": {
+                            "title": {"content": "Ending Theme"}
+                        }
+                    },
+                }
+            },
+        ]
+        _record_titles_from_items(raw, title_map)
+        self.assertEqual(
+            title_map,
+            {"abc12345678": "Opening Theme", "xyz87654321": "Ending Theme"},
+        )
+
+    def test_walk_json_titles_finds_nested_continuation_items(self):
+        from core.playlist import _walk_json_titles
+
+        title_map = {}
+        payload = {
+            "onResponseReceivedActions": [
+                {
+                    "appendContinuationItemsAction": {
+                        "continuationItems": [
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {
+                                            "richItemRenderer": {
+                                                "content": {
+                                                    "playlistVideoRenderer": {
+                                                        "videoId": "cont1234567",
+                                                        "title": {"simpleText": "Track 101"},
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        _walk_json_titles(payload, title_map)
+        self.assertEqual(title_map, {"cont1234567": "Track 101"})
+
+    def test_walk_json_titles_finds_playlist_panel_video_renderer(self):
+        from core.playlist import _walk_json_titles
+
+        title_map = {}
+        payload = {
+            "contents": {
+                "twoColumnWatchNextResults": {
+                    "playlist": {
+                        "playlist": {
+                            "contents": [
+                                {
+                                    "playlistPanelVideoRenderer": {
+                                        "videoId": "panel123456",
+                                        "title": {"simpleText": "Track 250"},
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+        _walk_json_titles(payload, title_map)
+        self.assertEqual(title_map, {"panel123456": "Track 250"})
+
+    def test_pick_best_video_stream_falls_back_to_lower_or_progressive(self):
+        from core.youtube import _pick_best_video_stream
+
+        # Case 1: 1080p missing, 480p adaptive mp4 + only_audio exists
+        mp4_480 = MagicMock(resolution="480p")
+        mp4_360 = MagicMock(resolution="360p")
+        audio_webm = MagicMock(abr="128kbps")
+
+        def filter_adaptive(**kwargs):
+            res = MagicMock()
+            if kwargs.get("resolution") == "1080p" or kwargs.get("mime_type") == "audio/mp4":
+                res.first.return_value = None
+                return res
+            if kwargs.get("only_audio"):
+                res.order_by.return_value.desc.return_value.first.return_value = audio_webm
+                return res
+            if kwargs.get("mime_type") == "video/mp4":
+                res.__iter__.return_value = iter([mp4_360, mp4_480])
+                return res
+            res.__iter__.return_value = iter([])
+            return res
+
+        yt = MagicMock()
+        yt.streams.filter.side_effect = filter_adaptive
+        v, a, desc = _pick_best_video_stream(yt, "1080p")
+        self.assertIs(v, mp4_480)
+        self.assertIs(a, audio_webm)
+        self.assertIn("480p", desc)
+
+        # Case 2: No adaptive streams at all -> progressive MP4
+        prog = MagicMock(resolution="360p")
+
+        def filter_prog(**kwargs):
+            res = MagicMock()
+            res.first.return_value = None
+            res.order_by.return_value.desc.return_value.first.return_value = (
+                prog if kwargs.get("progressive") else None
+            )
+            res.__iter__.return_value = iter([])
+            return res
+
+        yt2 = MagicMock()
+        yt2.streams.filter.side_effect = filter_prog
+        v2, a2, desc2 = _pick_best_video_stream(yt2, "1080p")
+        self.assertIs(v2, prog)
+        self.assertIsNone(a2)
+        self.assertIn("progressive", desc2)
+
+        # Case 3: 1080p missing; 480p mp4 AND 720p webm exist -> must pick 720p webm first
+        webm_720 = MagicMock(resolution="720p")
+
+        def filter_res_priority(**kwargs):
+            res = MagicMock()
+            if kwargs.get("resolution") == "1080p" or kwargs.get("mime_type") == "audio/mp4":
+                res.first.return_value = None
+                return res
+            if kwargs.get("only_audio"):
+                res.order_by.return_value.desc.return_value.first.return_value = audio_webm
+                return res
+            if kwargs.get("mime_type") == "video/mp4":
+                res.__iter__.return_value = iter([mp4_480])
+                return res
+            if kwargs.get("mime_type") == "video/webm":
+                res.__iter__.return_value = iter([webm_720])
+                return res
+            res.__iter__.return_value = iter([])
+            return res
+
+        yt3 = MagicMock()
+        yt3.streams.filter.side_effect = filter_res_priority
+        v3, a3, desc3 = _pick_best_video_stream(yt3, "1080p")
+        self.assertIs(v3, webm_720)
+        self.assertIs(a3, audio_webm)
+        self.assertIn("720p", desc3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -18,7 +18,9 @@ dependencies = [
   "colorama",
   "pytubefix",
   "selenium",
-  "ffmpeg-python"
+  "ffmpeg-python",
+  "PySide6",
+  "tqdm"
 ]
 
 [project.urls]

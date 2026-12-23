@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import logging
+import threading
+import traceback
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
+
+from gui.progress_bridge import (
+    CancelledError,
+    bind_job,
+    redirect_stdio,
+    restore_stdio,
+    unbind_job,
+)
+from core.errors import DragonError
+from gui.services import GuiError, friendly_pytube_error
+
+logger = logging.getLogger("dragon")
+
+
+class WorkerSignals(QObject):
+    log = Signal(str)
+    progress = Signal(int, int, str)
+    finished = Signal(object)
+    failed = Signal(str)
+    ended = Signal()
+
+
+class Job(QRunnable):
+    def __init__(self, fn: Callable, *args, **kwargs):
+        super().__init__()
+        self.fn = fn
+        self.args = args
+        self.kwargs = kwargs
+        self.signals = WorkerSignals()
+        self.cancel_event = threading.Event()
+        self.setAutoDelete(True)
+
+    def cancel(self) -> bool:
+        if self.cancel_event.is_set():
+            return False
+        self.cancel_event.set()
+        return True
+
+    @Slot()
+    def run(self) -> None:
+        def log(message: str) -> None:
+            self.signals.log.emit(str(message))
+
+        def progress(done: int, total: int, extra: str = "") -> None:
+            self.signals.progress.emit(int(done), int(total), extra)
+
+        bind_job(self.cancel_event, progress, log)
+        stdout, stderr = redirect_stdio(log)
+        try:
+            if self.cancel_event.is_set():
+                raise CancelledError("Cancelled")
+            result = self.fn(*self.args, **self.kwargs)
+            if self.cancel_event.is_set():
+                raise CancelledError("Cancelled")
+            self.signals.finished.emit(result)
+        except CancelledError:
+            self.signals.failed.emit("Cancelled.")
+        except (GuiError, DragonError) as exc:
+            if self.cancel_event.is_set():
+                self.signals.failed.emit("Cancelled.")
+            else:
+                self.signals.failed.emit(str(exc))
+        except Exception as exc:
+            if self.cancel_event.is_set():
+                self.signals.failed.emit("Cancelled.")
+            else:
+                logger.error("Worker error\n%s", traceback.format_exc())
+                self.signals.failed.emit(friendly_pytube_error(exc))
+        finally:
+            restore_stdio(stdout, stderr)
+            unbind_job()
+            self.signals.ended.emit()
+
+
+class JobManager:
+    def __init__(self):
+        self.pool = QThreadPool.globalInstance()
+        self._job: Job | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self._job is not None
+
+    def start(self, job: Job) -> None:
+        self._job = job
+        job.signals.ended.connect(lambda j=job: self.clear_job(j))
+        self.pool.start(job)
+
+    def cancel(self) -> bool:
+        if self._job is not None:
+            return self._job.cancel()
+        return False
+
+    def clear_job(self, job: Job) -> None:
+        if self._job is job:
+            self._job = None
+
+    def _clear(self) -> None:
+        self._job = None

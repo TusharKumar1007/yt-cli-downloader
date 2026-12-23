@@ -1,0 +1,10 @@
+{
+    "win64_chromedriver_158.0.8127.107_for_158.0.8127": {
+        "timestamp": "05/12/2026",
+        "binary_path": "G:\\Code\\Web Development Projects\\Youtube Downloader project\\gui_yt_dev_src\\yt dev src\\.wdm\\drivers\\chromedriver\\win64\\158.0.8127.107\\chromedriver-win32/chromedriver.exe"
+    },
+    "win64_chromedriver_159.0.8154.112_for_159.0.8154": {
+        "timestamp": "22/12/2026",
+        "binary_path": ".wdm\\drivers\\chromedriver\\win64\\159.0.8154.112\\chromedriver-win32/chromedriver.exe"
+    }
+}

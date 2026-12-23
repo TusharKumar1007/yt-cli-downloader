@@ -4,4 +4,4 @@ pytubefix
 selenium
 ffmpeg-python
 tqdm
-
+PySide6
