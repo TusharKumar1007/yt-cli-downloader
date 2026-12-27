@@ -100,7 +100,7 @@ def _create_preview_card() -> tuple[QFrame, QLabel, QLabel, QLabel]:
     row.setSpacing(14)
 
     thumb = QLabel()
-    thumb.setFixedSize(224, 126)
+    thumb.setFixedSize(192, 108)
     thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
     thumb.setStyleSheet("background: transparent;")
 
@@ -165,6 +165,7 @@ class SinglePage(QWidget):
         self._preview_url = ""
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -173,8 +174,8 @@ class SinglePage(QWidget):
 
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(2, 2, 10, 6)
-        layout.setSpacing(10)
+        layout.setContentsMargins(2, 2, 10, 4)
+        layout.setSpacing(8)
         layout.addWidget(_page_header("Single video", "Fetch available formats and download one YouTube video."))
 
         self.preview_card, self.preview_thumb, self.preview_title, self.preview_meta = _create_preview_card()
@@ -182,7 +183,7 @@ class SinglePage(QWidget):
 
         box = QGroupBox("Video details")
         form = QFormLayout(box)
-        form.setSpacing(10)
+        form.setSpacing(8)
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://www.youtube.com/watch?v=...")
         self.url.setText(last_url())
@@ -209,27 +210,27 @@ class SinglePage(QWidget):
         form.addRow("Resolution", wrap)
         self.open_after = QCheckBox("Play video when finished (High Quality mode)")
         form.addRow("", self.open_after)
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(8)
-        self.download_btn = QPushButton("Download video")
-        self.download_btn.setMinimumHeight(34)
-        self.bookmark_btn = QPushButton("Save to bookmarks")
-        self.bookmark_btn.setObjectName("secondary")
-        self.bookmark_btn.setMinimumHeight(34)
-        self.bookmark_btn.setToolTip("Save this video (with title) to Bookmarks to download later")
-        btn_row.addWidget(self.download_btn)
-        btn_row.addWidget(self.bookmark_btn)
-        btn_row.addStretch()
-        btn_wrap = QWidget()
-        btn_wrap.setLayout(btn_row)
-        form.addRow("", btn_wrap)
         layout.addWidget(box)
 
         layout.addWidget(_hint("Saved as {title}z.mp4 in the selected output folder."))
         layout.addStretch()
         scroll.setWidget(container)
-        outer.addWidget(scroll)
+        outer.addWidget(scroll, stretch=1)
+
+        # Pinned action bar — always visible without scrolling, never shifts position
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(2, 2, 2, 2)
+        btn_row.setSpacing(8)
+        self.download_btn = QPushButton("Download video")
+        self.download_btn.setMinimumHeight(36)
+        self.bookmark_btn = QPushButton("Save to bookmarks")
+        self.bookmark_btn.setObjectName("secondary")
+        self.bookmark_btn.setMinimumHeight(36)
+        self.bookmark_btn.setToolTip("Save this video (with title) to Bookmarks to download later")
+        btn_row.addWidget(self.download_btn)
+        btn_row.addWidget(self.bookmark_btn)
+        btn_row.addStretch()
+        outer.addLayout(btn_row)
 
         self.fast.toggled.connect(self._sync_mode)
         self.url.textChanged.connect(self._on_url_changed)
@@ -521,6 +522,7 @@ class AudioPage(QWidget):
         self._preview_url = ""
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -529,8 +531,8 @@ class AudioPage(QWidget):
 
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(2, 2, 10, 6)
-        layout.setSpacing(10)
+        layout.setContentsMargins(2, 2, 10, 4)
+        layout.setSpacing(8)
         layout.addWidget(_page_header("Audio only", "Download a YouTube video's audio stream as a 192 kbps MP3."))
 
         self.preview_card, self.preview_thumb, self.preview_title, self.preview_meta = _create_preview_card()
@@ -538,7 +540,7 @@ class AudioPage(QWidget):
 
         box = QGroupBox("Audio stream")
         form = QFormLayout(box)
-        form.setSpacing(10)
+        form.setSpacing(8)
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://www.youtube.com/watch?v=...")
         self.url.setClearButtonEnabled(True)
@@ -557,9 +559,6 @@ class AudioPage(QWidget):
         form.addRow("Quality", wrap)
         self.use_default = QCheckBox("Use default 128 kbps AAC stream")
         form.addRow("", self.use_default)
-        self.download_btn = QPushButton("Download MP3")
-        self.download_btn.setMinimumHeight(34)
-        form.addRow("", self.download_btn)
         layout.addWidget(box)
 
         layout.addWidget(
@@ -567,7 +566,16 @@ class AudioPage(QWidget):
         )
         layout.addStretch()
         scroll.setWidget(container)
-        outer.addWidget(scroll)
+        outer.addWidget(scroll, stretch=1)
+
+        # Pinned action bar — always visible without scrolling
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(2, 2, 2, 2)
+        self.download_btn = QPushButton("Download MP3")
+        self.download_btn.setMinimumHeight(36)
+        btn_row.addWidget(self.download_btn)
+        btn_row.addStretch()
+        outer.addLayout(btn_row)
 
         self.use_default.toggled.connect(self._sync_mode)
         self.url.textChanged.connect(self._on_url_changed)

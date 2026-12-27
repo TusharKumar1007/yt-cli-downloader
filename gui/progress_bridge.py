@@ -48,6 +48,10 @@ def current_cancel() -> threading.Event | None:
     return getattr(_tls, "cancel", None)
 
 
+def current_pause() -> threading.Event | None:
+    return getattr(_tls, "pause", None)
+
+
 def current_progress() -> Callable | None:
     return getattr(_tls, "progress", None)
 
@@ -58,14 +62,21 @@ def emit_log(message: str) -> None:
         fn(str(message))
 
 
-def bind_job(cancel: threading.Event, progress: Callable[[int, int, str], None], log: Callable[[str], None]):
+def bind_job(
+    cancel: threading.Event,
+    progress: Callable[[int, int, str], None],
+    log: Callable[[str], None],
+    pause: threading.Event | None = None,
+):
     _tls.cancel = cancel
+    _tls.pause = pause
     _tls.progress = progress
     _tls.log = log
 
 
 def unbind_job():
     _tls.cancel = None
+    _tls.pause = None
     _tls.progress = None
     _tls.log = None
 

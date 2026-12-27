@@ -39,10 +39,13 @@ class JobContext:
         progress: ProgressCb | None = None,
         log: LogCb | None = None,
         cancel: threading.Event | None = None,
+        pause: threading.Event | None = None,
     ):
         self.progress = progress
         self.log = log
         self.cancel = cancel
+        # Gate semantics: set = running, clear = paused (zero overhead when running)
+        self.pause = pause
 
     def emit(self, message: str) -> None:
         logger.info(message)
@@ -53,16 +56,27 @@ class JobContext:
         if self.progress:
             self.progress(done, total, extra)
 
-    def check(self) -> None:
+    def check(self) -> float:
+        """Check cancellation and block while paused. Returns seconds spent paused."""
         if self.cancel is not None and self.cancel.is_set():
             raise CancelledError("Cancelled")
+        paused_secs = 0.0
+        if self.pause is not None and not self.pause.is_set():
+            t0 = time.monotonic()
+            while not self.pause.wait(0.1):
+                if self.cancel is not None and self.cancel.is_set():
+                    raise CancelledError("Cancelled")
+            paused_secs = time.monotonic() - t0
+            if self.cancel is not None and self.cancel.is_set():
+                raise CancelledError("Cancelled")
+        return paused_secs
 
 
 def pytube_progress(ctx: JobContext):
-    state: dict[str, float | int | None] = {"start": None, "stream_id": None}
+    state: dict[str, float | int | None] = {"start": None, "stream_id": None, "paused": 0.0}
 
     def _on_progress(stream, chunk: bytes, bytes_remaining: int) -> None:
-        ctx.check()
+        waited = ctx.check()
         total = getattr(stream, "filesize", 0) or 0
         done = max(total - bytes_remaining, 0) if total else 0
         now = time.monotonic()
@@ -70,7 +84,10 @@ def pytube_progress(ctx: JobContext):
         if state["stream_id"] != stream_key or state["start"] is None:
             state["stream_id"] = stream_key
             state["start"] = now
-        elapsed = now - float(state["start"])
+            state["paused"] = 0.0
+        elif waited:
+            state["paused"] = float(state["paused"] or 0.0) + waited
+        elapsed = (now - float(state["start"])) - float(state["paused"] or 0.0)
         parts = [f"{bytes_remaining / 1_000_000:.2f} MB left"]
         if elapsed >= 0.25 and done > 0:
             speed = done / elapsed

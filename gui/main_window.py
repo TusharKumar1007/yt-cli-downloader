@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -107,6 +107,8 @@ NAV = [
 
 
 class MainWindow(QMainWindow):
+    connectivity_changed = Signal(bool)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
@@ -185,6 +187,16 @@ class MainWindow(QMainWindow):
         header.addWidget(self.output_row, stretch=1)
         header.addWidget(self.open_folder_btn)
         content_layout.addLayout(header)
+
+        # Offline status banner (hidden when online)
+        self.offline_banner = QLabel("You are offline — check your internet connection to fetch or download.")
+        self.offline_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.offline_banner.setStyleSheet(
+            "background: #9e6a03; color: #ffffff; font-weight: 600; font-size: 9.5pt;"
+            "border-radius: 8px; padding: 6px 12px;"
+        )
+        self.offline_banner.setVisible(False)
+        content_layout.addWidget(self.offline_banner)
 
         split = QSplitter(Qt.Orientation.Vertical)
         split.setChildrenCollapsible(False)
@@ -269,10 +281,15 @@ class MainWindow(QMainWindow):
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        self.pause_btn = QPushButton("Pause")
+        self.pause_btn.setObjectName("secondary")
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.setToolTip("Pause or resume the current download")
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setObjectName("danger")
         self.cancel_btn.setEnabled(False)
         progress_row.addWidget(self.progress, stretch=1)
+        progress_row.addWidget(self.pause_btn)
         progress_row.addWidget(self.cancel_btn)
         footer_layout.addLayout(progress_row)
 
@@ -290,6 +307,13 @@ class MainWindow(QMainWindow):
         self._refresh_bookmarks()
         self._refresh_temp_log()
         self._apply_icons(self._theme)
+        self._is_online = True
+        self.connectivity_changed.connect(self._set_online_state)
+        self._net_timer = QTimer(self)
+        self._net_timer.setInterval(5000)
+        self._net_timer.timeout.connect(self._probe_connectivity_async)
+        self._net_timer.start()
+        self._probe_connectivity_async()
         self.settings_page.theme.setCurrentText(self._theme)
         mode_idx = self.settings_page.error_mode.findData(self._error_mode)
         self.settings_page.error_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
@@ -337,6 +361,7 @@ class MainWindow(QMainWindow):
         self.settings_page.theme.currentTextChanged.connect(self._change_theme)
         self.settings_page.error_mode.currentIndexChanged.connect(self._change_error_mode)
         self.settings_page.help_btn.clicked.connect(self._about)
+        self.pause_btn.clicked.connect(self._toggle_pause)
         self.cancel_btn.clicked.connect(self._cancel)
         self.open_folder_btn.clicked.connect(self._open_output_folder)
         self.copy_btn.clicked.connect(self._copy_result)
@@ -361,6 +386,10 @@ class MainWindow(QMainWindow):
             return
         self.log.appendPlainText(display)
         self.statusBar().showMessage(display[:120])
+        if display.startswith("Paused"):
+            self._update_pause_button(True)
+        elif display.startswith("Resumed"):
+            self._update_pause_button(False)
         if display.startswith(("Downloading ", "Merging ", "Converting ", "Re-encoding ", "Reading playlist")):
             self.result_label.setText(display)
 
@@ -384,7 +413,9 @@ class MainWindow(QMainWindow):
         ]
 
     def _set_busy(self, busy: bool, keep_progress: bool = False) -> None:
+        self.pause_btn.setEnabled(busy)
         self.cancel_btn.setEnabled(busy)
+        self._update_pause_button(False)
         for btn in self._task_buttons():
             btn.setEnabled(not busy)
         if busy:
@@ -394,6 +425,34 @@ class MainWindow(QMainWindow):
         else:
             self.progress.setRange(0, 100)
             self.progress.setValue(100 if keep_progress else 0)
+
+    def _update_pause_button(self, is_paused: bool) -> None:
+        sec_color = "#24292f" if self._theme == "light" else "#c9d1d9"
+        if is_paused:
+            self.pause_btn.setText("Resume")
+            self.pause_btn.setIcon(svg_icon("open", sec_color, 13))
+        else:
+            self.pause_btn.setText("Pause")
+            self.pause_btn.setIcon(svg_icon("pause", sec_color, 13))
+
+    def _toggle_pause(self) -> None:
+        if not self.jobs.busy:
+            return
+        if self.jobs.paused:
+            if not getattr(self, "_is_online", True):
+                self._show_toast("You're offline — reconnect first, then click Resume", "warn")
+                self._append_log("Cannot resume while offline — reconnect to the internet first.")
+                self.statusBar().showMessage("Offline — reconnect to resume.")
+                return
+            if self.jobs.resume():
+                self._update_pause_button(False)
+                self._append_log("Resumed.")
+                self.statusBar().showMessage("Resuming…")
+        else:
+            if self.jobs.pause():
+                self._update_pause_button(True)
+                self._append_log("Paused.")
+                self.statusBar().showMessage("Paused.")
 
     def _run(self, fn, *args, on_ok=None) -> None:
         if self.jobs.busy:
@@ -425,7 +484,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, message)
 
         def progress(done, total, extra):
-            if was_cancelled or job.cancel_event.is_set():
+            if was_cancelled or job.cancel_event.is_set() or job.paused:
                 return
             if total > 0:
                 self.progress.setRange(0, 100)
@@ -456,6 +515,7 @@ class MainWindow(QMainWindow):
 
     def _cancel(self) -> None:
         if self.jobs.cancel():
+            self.pause_btn.setEnabled(False)
             self.cancel_btn.setEnabled(False)
             self._append_log("Cancel requested…")
             self.statusBar().showMessage("Cancel requested…")
@@ -520,6 +580,7 @@ class MainWindow(QMainWindow):
         self.open_folder_btn.setIcon(svg_icon("folder", sec_color, 16))
         self.copy_btn.setIcon(svg_icon("copy", sec_color, 16))
         self.open_btn.setIcon(svg_icon("open", sec_color, 14))
+        self._update_pause_button(self.jobs.paused)
         self.cancel_btn.setIcon(svg_icon("cancel", "#ffffff", 16))
         self.clear_log_btn.setIcon(svg_icon("trash", sec_color, 15))
         self.save_btn.setIcon(svg_icon("export", sec_color, 15))
@@ -772,7 +833,12 @@ class MainWindow(QMainWindow):
             self._toast_timer.setSingleShot(True)
             self._toast_timer.timeout.connect(self._fade_out_toast)
             self._toast_hiding = False
-        bg = "#238636" if kind == "success" else "#1f6feb"
+        if kind == "success":
+            bg = "#238636"
+        elif kind == "warn":
+            bg = "#9e6a03"
+        else:
+            bg = "#1f6feb"
         toast.setStyleSheet(
             f"background: {bg}; color: #ffffff; font-weight: 600; font-size: 9.5pt;"
             "border-radius: 10px; padding: 9px 16px;"
@@ -1088,7 +1154,40 @@ class MainWindow(QMainWindow):
     def _copy_temp_log(self) -> None:
         QGuiApplication.clipboard().setText(self.tools.temp_log.toPlainText())
 
+    def _set_online_state(self, online: bool) -> None:
+        was_online = getattr(self, "_is_online", True)
+        self._is_online = online
+        self.offline_banner.setVisible(not online)
+        if not online and was_online:
+            self._append_log("You are offline — check your internet connection.")
+            self._show_toast("You are offline — check your internet connection", "warn")
+        elif online and not was_online:
+            self._append_log("Back online.")
+            self._show_toast("✓ Back online", "success")
+
+    def _probe_connectivity_async(self) -> None:
+        import socket
+        import threading
+
+        def _check():
+            online = False
+            for host in ("8.8.8.8", "1.1.1.1"):
+                try:
+                    with socket.create_connection((host, 53), timeout=1.5):
+                        online = True
+                        break
+                except OSError:
+                    continue
+            try:
+                self.connectivity_changed.emit(online)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_check, daemon=True, name="dragon-netcheck").start()
+
     def closeEvent(self, event) -> None:
+        if hasattr(self, "_net_timer"):
+            self._net_timer.stop()
         if self.jobs.busy:
             answer = QMessageBox.question(
                 self,

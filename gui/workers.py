@@ -36,12 +36,33 @@ class Job(QRunnable):
         self.kwargs = kwargs
         self.signals = WorkerSignals()
         self.cancel_event = threading.Event()
+        # Gate event: set = running, clear = paused
+        self.pause_event = threading.Event()
+        self.pause_event.set()
         self.setAutoDelete(True)
+
+    @property
+    def paused(self) -> bool:
+        return not self.pause_event.is_set()
+
+    def pause(self) -> bool:
+        if self.cancel_event.is_set() or not self.pause_event.is_set():
+            return False
+        self.pause_event.clear()
+        return True
+
+    def resume(self) -> bool:
+        if self.cancel_event.is_set() or self.pause_event.is_set():
+            return False
+        self.pause_event.set()
+        return True
 
     def cancel(self) -> bool:
         if self.cancel_event.is_set():
             return False
         self.cancel_event.set()
+        # Wake up immediately if currently paused so cleanup runs without delay
+        self.pause_event.set()
         return True
 
     @Slot()
@@ -52,7 +73,7 @@ class Job(QRunnable):
         def progress(done: int, total: int, extra: str = "") -> None:
             self.signals.progress.emit(int(done), int(total), extra)
 
-        bind_job(self.cancel_event, progress, log)
+        bind_job(self.cancel_event, progress, log, pause=self.pause_event)
         stdout, stderr = redirect_stdio(log)
         try:
             if self.cancel_event.is_set():
@@ -92,10 +113,24 @@ class JobManager:
     def busy(self) -> bool:
         return self._job is not None
 
+    @property
+    def paused(self) -> bool:
+        return self._job is not None and self._job.paused
+
     def start(self, job: Job) -> None:
         self._job = job
         job.signals.ended.connect(lambda j=job: self.clear_job(j))
         self.pool.start(job)
+
+    def pause(self) -> bool:
+        if self._job is not None:
+            return self._job.pause()
+        return False
+
+    def resume(self) -> bool:
+        if self._job is not None:
+            return self._job.resume()
+        return False
 
     def cancel(self) -> bool:
         if self._job is not None:

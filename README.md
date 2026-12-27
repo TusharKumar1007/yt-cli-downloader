@@ -6,15 +6,17 @@ Both the **GUI** (`python gui_app.py`) and the original **CLI** (`python main.py
 
 ## Features
 
-- **Single video download** — choose between Blazing Fast (MP4) and High Quality (WebM) modes with resolution selection.
+- **Single video download** — choose between Blazing Fast (MP4) and High Quality (WebM) modes with resolution selection, rounded thumbnail preview cards (with channel name and duration), and pinned download actions.
+- **Bookmarks** — save videos from Single video or Playlist tabs by title for later; download or remove selected or all bookmarks with confirmation prompts.
 - **Playlist download & preview** — fetch public playlists (with video titles for playlists of 100+ videos), select specific videos, and download as audio or video.
-- **Smart stream fallback** — if a requested resolution (e.g., `1080p`) is unavailable, falls back in strict resolution order (`1080p` → `720p` → `480p` → … → progressive MP4).
+- **Exact-resolution & smart stream fallback** — remembers the last working YouTube client (`default`, `ANDROID_VR`, `IOS`), does a fast cancellable 2-pass retry on transient errors, keeps your requested resolution by switching container (MP4 ⇄ WebM) before ever stepping down, and only falls back (`1080p` → `720p` → `480p` → … → progressive MP4) when neither container offers that resolution.
+- **Pause & Resume + offline safety** — pause/resume downloads without hurting speed across Single, Audio, Playlist, Batch, and Bookmarks. Automatically pauses when internet drops, prevents resuming while offline, and shows an offline banner plus toast notifications (amber offline, green `Back online`).
 - **Audio-only MP3 downloads** — download and convert YouTube audio streams to MP3 (192 kbps) via FFmpeg.
 - **Batch downloads** — download lists of URLs from a text file or pasted list.
 - **Resilient playlists** — if a single video fails (HTTP 403, unavailable, or extraction error), it is logged, skipped, and summarized so the rest of the playlist finishes.
-- **Real cancellation** — cancels active stream downloads, playlist fetching/pagination, and running FFmpeg subprocesses cleanly while preserving completed downloads.
+- **Real cancellation** — cancels active stream downloads, paused jobs, playlist fetching/pagination, and running FFmpeg subprocesses cleanly while preserving completed downloads.
 - **Media tools** — convert local MP4 to MP3, re-encode MP3 to 192 kbps, download HLS (`.m3u8`) streams, and combine separate video/audio files.
-- **Dark & light themes** with persistent settings stored in `%LOCALAPPDATA%\Dragon` (Windows) or `~/.dragon` (Linux/macOS), plus a **General user / Developer** error display mode.
+- **Modern UI & themes** — rounded controls, theme-aware SVG vector icons, dark & light themes, persistent settings in `%LOCALAPPDATA%\Dragon` (Windows) or `~/.dragon` (Linux/macOS), and a **General user / Developer** error display mode.
 - **Silent background FFmpeg** — no flashing console window during merging or conversion on Windows.
 
 ## Project Structure
@@ -74,10 +76,11 @@ See `build.bat` for building the standalone Windows executable (`dist\Dragon\Dra
 
 ## Troubleshooting
 
-- **HTTP 403 Forbidden / extraction errors**: Dragon automatically retries across multiple `pytubefix` clients (`default`, `ANDROID_VR`, `MWEB`, `WEB`). If errors persist, update `pytubefix`:
+- **HTTP 403 Forbidden / extraction errors**: Dragon automatically tries the fast working `pytubefix` clients (`default`, `ANDROID_VR`, `IOS`), remembers the working client for the session, and retries once after a brief pause on transient errors. If errors persist, update `pytubefix`:
   ```bash
   pip install --upgrade pytubefix
   ```
+- **Offline / connection dropped mid-download**: Dragon automatically pauses your download and displays an offline banner. Reconnect to the internet (you'll see a green **Back online** toast) and click **Resume**.
 - **Playlists fail to load directly**: Public playlists are read via `pytubefix`. Chrome or Firefox is only used as a fallback if direct extraction fails.
 - **FFmpeg not found**: Install FFmpeg and ensure it is on your `PATH` (or check the **Settings** page in the GUI to see the resolved path and status).
 

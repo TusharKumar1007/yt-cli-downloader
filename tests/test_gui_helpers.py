@@ -246,6 +246,12 @@ class UiPolishTests(unittest.TestCase):
                 window.audio.set_preview(url, "Cool Audio Track", png_bytes)
                 self.assertFalse(window.audio.preview_card.isHidden())
                 self.assertEqual(window.audio.preview_title.text(), "Cool Audio Track")
+
+                # Offline banner toggles cleanly
+                window._set_online_state(False)
+                self.assertFalse(window.offline_banner.isHidden())
+                window._set_online_state(True)
+                self.assertTrue(window.offline_banner.isHidden())
             finally:
                 window.close()
                 for p in patches:

@@ -84,6 +84,11 @@ def apply_cli_runtime_patches(output_dir: str | None = None) -> None:
 
 
 def setup_environment() -> logging.Logger:
+    import socket
+
+    # Prevent dead network sockets from hanging Cancel/Resume for minutes on disconnect
+    if socket.getdefaulttimeout() is None:
+        socket.setdefaulttimeout(12.0)
     configure_webdriver_cache()
     logger = setup_logging()
     install_excepthook(logger)

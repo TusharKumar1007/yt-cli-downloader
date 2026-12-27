@@ -16,9 +16,14 @@ GuiError = DragonError
 
 
 def _ctx() -> JobContext:
-    from gui.progress_bridge import current_cancel, current_progress, emit_log
+    from gui.progress_bridge import current_cancel, current_pause, current_progress, emit_log
 
-    return JobContext(progress=current_progress(), log=emit_log, cancel=current_cancel())
+    return JobContext(
+        progress=current_progress(),
+        log=emit_log,
+        cancel=current_cancel(),
+        pause=current_pause(),
+    )
 
 
 def prepare_runtime(output_dir: str) -> None:
@@ -129,6 +134,7 @@ def download_single_video(url: str, resolution: str, blazing_fast: bool, output_
     primary_name = "Blazing Fast" if blazing_fast else "High Quality (WebM)"
     fallback_name = "High Quality (WebM)" if blazing_fast else "Blazing Fast"
 
+    primary_error: Exception | None = None
     try:
         title, code = primary(url, resolution, output_dir, temp, ctx)
         if code != 404 and title and title != "No title":
@@ -137,12 +143,19 @@ def download_single_video(url: str, resolution: str, blazing_fast: bool, output_
         raise
     except Exception as exc:
         ctx.check()
+        primary_error = exc
+        # Both modes already check exact resolution in MP4 and WebM across all clients.
+        # Don't waste 20+ seconds repeating the full client loop if every client failed.
+        if isinstance(exc, DragonError):
+            raise
         ctx.emit(f"{primary_name} failed ({exc.__class__.__name__}). Trying {fallback_name}...")
 
     ctx.check()
     ctx.emit(f"Falling back to {fallback_name}...")
     title, code = fallback(url, resolution, output_dir, temp, ctx)
     if code == 404 or not title or title == "No title":
+        if primary_error is not None:
+            raise DragonError(f"Could not download {resolution}. {primary_error}") from primary_error
         raise DragonError(f"No stream for {resolution}. Try another resolution.")
     ctx.emit(f"Downloaded using {fallback_name}.")
     return {"title": title, "path": str(Path(output_dir) / f"{title}z.mp4")}
@@ -218,7 +231,7 @@ def open_file(path: str) -> None:
 
 
 def friendly_pytube_error(exc: BaseException, dev_mode: bool = False) -> str:
-    from urllib.error import HTTPError
+    from urllib.error import HTTPError, URLError
 
     from pytubefix.exceptions import AgeRestrictedError, ExtractError, RegexMatchError, VideoUnavailable
 
@@ -231,6 +244,10 @@ def friendly_pytube_error(exc: BaseException, dev_mode: bool = False) -> str:
                 "try updating pytubefix (pip install --upgrade pytubefix) or switching client."
             )
         return "YouTube blocked this download right now. Please try again later."
+    if isinstance(exc, (TimeoutError, URLError)):
+        if dev_mode:
+            return f"{exc.__class__.__name__}: {exc}"
+        return "Connection lost or timed out. Check your internet connection and try again."
     if isinstance(exc, AgeRestrictedError):
         return "This video is age-restricted and cannot be downloaded."
     if isinstance(exc, ExtractError):

@@ -16,6 +16,11 @@ from core.text import normalize_resolution, sanitize_filename, sanitize_title
 
 
 class CoreTests(unittest.TestCase):
+    def setUp(self):
+        import core.youtube as yt_mod
+
+        yt_mod._last_working_client = yt_mod._UNSET
+
     def test_sanitize_title_strips_windows_unsafe(self):
         self.assertEqual(sanitize_title('a<>:"/\\|?*\'b'), "ab")
 
@@ -199,6 +204,108 @@ class CoreTests(unittest.TestCase):
 
         self.assertTrue(_is_retryable_client_error(ValueError("Invalid SABR refresh")))
         self.assertFalse(_is_retryable_client_error(ValueError("unrelated value error")))
+
+    def test_client_memory_prefers_last_working_client(self):
+        from core.youtube import _DOWNLOAD_CLIENTS, _ordered_clients, _remember_working_client
+
+        self.assertEqual(_DOWNLOAD_CLIENTS, (None, "ANDROID_VR", "IOS"))
+        self.assertIsNone(_ordered_clients()[0])
+        _remember_working_client("IOS")
+        ordered = _ordered_clients()
+        self.assertEqual(ordered[0], "IOS")
+        self.assertEqual(ordered.count("IOS"), 1)
+        _remember_working_client(None)
+        self.assertIsNone(_ordered_clients()[0])
+
+    def test_download_video_fast_recovers_on_second_pass_after_transient_403(self):
+        from core.progress import JobContext
+        from core.youtube import download_video_fast
+
+        calls = []
+
+        def fake_make_yt(url, ctx, client=None):
+            calls.append(client)
+            yt = MagicMock()
+            if len(calls) <= 3:
+                yt.streams.filter.side_effect = HTTPError(url, 403, "Forbidden", {}, None)
+                return yt
+            video_stream = MagicMock(title="RecoveredPass2", filesize=1024)
+            audio_stream = MagicMock(filesize=1024)
+            yt.streams.filter.return_value.first.side_effect = [video_stream, audio_stream]
+            return yt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("core.youtube._make_youtube", side_effect=fake_make_yt),
+                patch("core.youtube._retry_wait") as mock_wait,
+                patch("core.youtube.combine_video_audio"),
+                patch("core.youtube.delete_files_with_name"),
+            ):
+                title, code = download_video_fast(
+                    "https://www.youtube.com/watch?v=11111111111",
+                    "720p",
+                    output_dir=tmp,
+                    temp_links_path=Path(tmp) / "temp.txt",
+                    ctx=JobContext(),
+                )
+        self.assertEqual((title, code), ("RecoveredPass2", 0))
+        self.assertEqual(calls, [None, "ANDROID_VR", "IOS", None])
+        mock_wait.assert_called_once()
+
+    def test_retry_wait_cancels_immediately(self):
+        import threading
+        import time
+
+        from core.errors import CancelledError
+        from core.progress import JobContext
+        from core.youtube import _retry_wait
+
+        cancel = threading.Event()
+
+        def trigger():
+            time.sleep(0.05)
+            cancel.set()
+
+        t = threading.Thread(target=trigger, daemon=True)
+        t.start()
+        start = time.monotonic()
+        with self.assertRaises(CancelledError):
+            _retry_wait(JobContext(cancel=cancel), seconds=5.0)
+        elapsed = time.monotonic() - start
+        t.join(timeout=1.0)
+        self.assertLess(elapsed, 0.5)
+
+    def test_pick_best_video_stream_prefers_webm_when_requested(self):
+        from core.youtube import _pick_best_video_stream
+
+        s_720_mp4 = MagicMock(resolution="720p")
+        s_720_webm = MagicMock(resolution="720p")
+        audio = MagicMock(abr="160kbps")
+
+        yt = MagicMock()
+
+        def fake_filter(**kwargs):
+            m = MagicMock()
+            if kwargs.get("only_audio"):
+                m.order_by.return_value.desc.return_value.first.return_value = audio
+                return m
+            if kwargs.get("resolution") == "1080p":
+                m.first.return_value = None
+                return m
+            if kwargs.get("mime_type") == "video/webm":
+                m.__iter__.return_value = iter([s_720_webm])
+                return m
+            if kwargs.get("mime_type") == "video/mp4":
+                m.__iter__.return_value = iter([s_720_mp4])
+                return m
+            m.order_by.return_value.desc.return_value.first.return_value = None
+            return m
+
+        yt.streams.filter.side_effect = fake_filter
+        video, aud, desc = _pick_best_video_stream(yt, "1080p", prefer_webm=True)
+        self.assertIs(video, s_720_webm)
+        self.assertIs(aud, audio)
+        self.assertEqual(desc, "720p (video/webm)")
 
     def test_batch_skips_failed_video_and_continues(self):
         from core.errors import DragonError

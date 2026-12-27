@@ -415,6 +415,211 @@ class WorkerAndGuiCancellationTests(unittest.TestCase):
                 window.close()
                 self._stop_patches()
 
+    def test_pause_resume_and_cancel_while_paused(self):
+        from core.progress import JobContext, pytube_progress
+        from gui.workers import Job
+
+        # 1. JobContext blocks while paused and resumes cleanly
+        pause_ev = threading.Event()
+        pause_ev.set()
+        cancel_ev = threading.Event()
+        ctx = JobContext(cancel=cancel_ev, pause=pause_ev)
+        self.assertEqual(ctx.check(), 0.0)
+
+        pause_ev.clear()
+        resumed_waited = []
+
+        def waiter():
+            resumed_waited.append(ctx.check())
+
+        t = threading.Thread(target=waiter, daemon=True)
+        t.start()
+        time.sleep(0.08)
+        self.assertTrue(t.is_alive())
+        pause_ev.set()
+        t.join(timeout=1.0)
+        self.assertFalse(t.is_alive())
+        self.assertGreaterEqual(resumed_waited[0], 0.05)
+
+        # 2. Job.cancel() unblocks a paused job immediately
+        job = Job(lambda: None)
+        self.assertTrue(job.pause())
+        self.assertFalse(job.pause())
+        self.assertTrue(job.paused)
+        self.assertTrue(job.cancel())
+        self.assertTrue(job.pause_event.is_set())
+
+        # 3. Cancel while paused raises CancelledError inside JobContext.check()
+        pause_ev2 = threading.Event()
+        cancel_ev2 = threading.Event()
+        ctx2 = JobContext(cancel=cancel_ev2, pause=pause_ev2)
+        errors = []
+
+        def cancel_waiter():
+            try:
+                ctx2.check()
+            except CancelledError as exc:
+                errors.append(exc)
+
+        t2 = threading.Thread(target=cancel_waiter, daemon=True)
+        t2.start()
+        time.sleep(0.05)
+        cancel_ev2.set()
+        pause_ev2.set()
+        t2.join(timeout=1.0)
+        self.assertEqual(len(errors), 1)
+
+        # 4. pytube_progress excludes paused duration from speed calculation
+        reports = []
+        cb = pytube_progress(JobContext(progress=lambda d, tot, e: reports.append(e)))
+        fake_stream = MagicMock(filesize=10_000_000)
+        with patch("core.progress.time.monotonic", side_effect=[100.0, 102.0]):
+            cb(fake_stream, b"x", 10_000_000)
+            cb(fake_stream, b"x", 6_000_000)
+        self.assertIn("2.00 MB/s", reports[1])
+
+    def test_main_window_pause_resume_button_toggle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._make_window(tmp)
+            try:
+                self.assertFalse(window.pause_btn.isEnabled())
+                self.assertEqual(window.pause_btn.text(), "Pause")
+
+                started = threading.Event()
+                release = threading.Event()
+
+                def fake_task():
+                    started.set()
+                    release.wait(5)
+                    return "ok"
+
+                window._run(fake_task)
+                self.assertTrue(self._wait_until(started.is_set, timeout=2.0))
+                self.assertTrue(window.pause_btn.isEnabled())
+
+                # Pause -> Resume
+                window._toggle_pause()
+                self.assertEqual(window.pause_btn.text(), "Resume")
+                self.assertTrue(window.jobs.paused)
+
+                # Resume -> Pause
+                window._toggle_pause()
+                self.assertEqual(window.pause_btn.text(), "Pause")
+                self.assertFalse(window.jobs.paused)
+
+                release.set()
+                self.assertTrue(self._wait_until(lambda: not window.jobs.busy, timeout=2.0))
+                self.assertFalse(window.pause_btn.isEnabled())
+                self.assertEqual(window.pause_btn.text(), "Pause")
+            finally:
+                window.close()
+                self._stop_patches()
+
+    def test_is_network_drop_and_auto_pause_on_network_drop(self):
+        from urllib.error import HTTPError, URLError
+
+        from core.youtube import _is_network_drop, _pause_on_network_drop
+
+        self.assertTrue(_is_network_drop(URLError("getaddrinfo failed")))
+        self.assertTrue(_is_network_drop(TimeoutError("timed out")))
+        self.assertTrue(_is_network_drop(ConnectionResetError("reset")))
+        self.assertTrue(_is_network_drop(RuntimeError("network is unreachable")))
+        self.assertFalse(_is_network_drop(HTTPError("https://x", 403, "Forbidden", {}, None)))
+        self.assertFalse(_is_network_drop(ValueError("bad input")))
+
+        # Without pause event, returns False (does not block)
+        self.assertFalse(_pause_on_network_drop(JobContext(), "https://youtu.be/test"))
+
+        # With pause event, pauses and blocks until resumed
+        pause_ev = threading.Event()
+        pause_ev.set()
+        cancel_ev = threading.Event()
+        logs = []
+        ctx = JobContext(cancel=cancel_ev, pause=pause_ev, log=logs.append)
+        result = []
+
+        def waiter():
+            result.append(_pause_on_network_drop(ctx, "https://youtu.be/test"))
+
+        t = threading.Thread(target=waiter, daemon=True)
+        t.start()
+        deadline = time.monotonic() + 1.0
+        while pause_ev.is_set() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(pause_ev.is_set())
+        self.assertTrue(any("Paused — connection lost" in m for m in logs))
+        pause_ev.set()
+        t.join(timeout=1.0)
+        self.assertEqual(result, [True])
+        self.assertTrue(any("Resumed" in m for m in logs))
+
+        # Cancelling while auto-paused raises CancelledError
+        pause_ev2 = threading.Event()
+        pause_ev2.set()
+        cancel_ev2 = threading.Event()
+        ctx2 = JobContext(cancel=cancel_ev2, pause=pause_ev2)
+        errs = []
+
+        def cancel_waiter():
+            try:
+                _pause_on_network_drop(ctx2, "https://youtu.be/test")
+            except CancelledError as exc:
+                errs.append(exc)
+
+        t2 = threading.Thread(target=cancel_waiter, daemon=True)
+        t2.start()
+        deadline = time.monotonic() + 1.0
+        while pause_ev2.is_set() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        cancel_ev2.set()
+        pause_ev2.set()
+        t2.join(timeout=1.0)
+        self.assertEqual(len(errs), 1)
+
+    def test_offline_resume_guard_and_green_back_online_toast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._make_window(tmp)
+            try:
+                started = threading.Event()
+                release = threading.Event()
+
+                def fake_task():
+                    started.set()
+                    release.wait(5)
+                    return "ok"
+
+                window._run(fake_task)
+                self.assertTrue(self._wait_until(started.is_set, timeout=2.0))
+
+                # Pause and go offline
+                window._toggle_pause()
+                self.assertTrue(window.jobs.paused)
+                window._set_online_state(False)
+                self.assertFalse(window.offline_banner.isHidden())
+                self.assertIn("#9e6a03", window._toast.styleSheet())
+
+                # Clicking Resume while offline must NOT resume
+                window._toggle_pause()
+                self.assertTrue(window.jobs.paused)
+                self.assertEqual(window.pause_btn.text(), "Resume")
+                self.assertIn("offline", window.log.toPlainText().lower())
+
+                # Reconnecting shows green "Back online" toast and allows Resume
+                window._set_online_state(True)
+                self.assertTrue(window.offline_banner.isHidden())
+                self.assertIn("#238636", window._toast.styleSheet())
+                self.assertIn("Back online", window._toast.text())
+
+                window._toggle_pause()
+                self.assertFalse(window.jobs.paused)
+                self.assertEqual(window.pause_btn.text(), "Pause")
+
+                release.set()
+                self.assertTrue(self._wait_until(lambda: not window.jobs.busy, timeout=2.0))
+            finally:
+                window.close()
+                self._stop_patches()
+
 
 if __name__ == "__main__":
     unittest.main()

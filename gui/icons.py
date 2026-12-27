@@ -60,6 +60,10 @@ _SVGS: dict[str, str] = {
     "open": (
         '<polygon points="7,5 19,12 7,19" fill="{color}" stroke="none"/>'
     ),
+    "pause": (
+        '<rect x="6" y="4" width="4" height="16" rx="1" fill="{color}" stroke="none"/>'
+        '<rect x="14" y="4" width="4" height="16" rx="1" fill="{color}" stroke="none"/>'
+    ),
     "copy": (
         '<rect x="9" y="9" width="11" height="11" rx="2"/>'
         '<path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>'
