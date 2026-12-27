@@ -108,13 +108,15 @@ def get_available_resolutions_fast(video_url: str, ctx: JobContext | None = None
 
 
 def fetch_video_metadata(video_url: str, ctx: JobContext | None = None) -> dict:
-    """Return {'title': str, 'thumbnail_url': str} without failing on missing thumbnail."""
+    """Return {'title', 'thumbnail_url', 'author', 'length_seconds'} safely."""
     ctx = ctx or JobContext()
     ctx.check()
     yt = YouTube(video_url, on_progress_callback=pytube_progress(ctx))
     ctx.check()
     title = ""
     thumb_url = ""
+    author = ""
+    length_seconds = 0
     try:
         title = str(yt.title or "").strip()
     except Exception:
@@ -123,7 +125,20 @@ def fetch_video_metadata(video_url: str, ctx: JobContext | None = None) -> dict:
         thumb_url = str(yt.thumbnail_url or "").strip()
     except Exception:
         thumb_url = ""
-    return {"title": title, "thumbnail_url": thumb_url}
+    try:
+        author = str(yt.author or "").strip()
+    except Exception:
+        author = ""
+    try:
+        length_seconds = int(yt.length or 0)
+    except Exception:
+        length_seconds = 0
+    return {
+        "title": title,
+        "thumbnail_url": thumb_url,
+        "author": author,
+        "length_seconds": length_seconds,
+    }
 
 
 def get_available_resolutions(video_url: str, ctx: JobContext | None = None) -> list[str]:
@@ -423,7 +438,9 @@ def download_video_more_res(
             ctx.check()
             if _retry_count < 3:
                 ctx.emit("Incomplete Download. Retrying download...")
-                return download_video_fast(video_url, "720p", out, temp_path, ctx)
+                return download_video_fast(
+                    video_url, resolution, out, temp_path, ctx, _retry_count=_retry_count + 1
+                )
             ctx.emit(f"Try downloading {title} Url:{video_url} using option 1...")
             return title, 404
         except (UnicodeEncodeError, UnicodeDecodeError):

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -52,49 +52,111 @@ def _page_header(title: str, subtitle: str) -> QWidget:
     return wrap
 
 
-def _create_preview_card() -> tuple[QFrame, QLabel, QLabel]:
-    """Create a compact, non-overlapping video thumbnail + title preview card."""
+def _format_duration(seconds: int) -> str:
+    secs = max(0, int(seconds or 0))
+    if secs <= 0:
+        return ""
+    h, rem = divmod(secs, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}:{m:02d}:{s:02d}"
+    return f"{m}:{s:02d}"
+
+
+def _rounded_pixmap(source: QPixmap, width: int, height: int, radius: int = 10) -> QPixmap:
+    """Crop/scale a pixmap to fill (width, height) cleanly with antialiased rounded corners."""
+    dpr = 2
+    tw, th = width * dpr, height * dpr
+    scaled = source.scaled(
+        tw,
+        th,
+        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    x = max(0, (scaled.width() - tw) // 2)
+    y = max(0, (scaled.height() - th) // 2)
+    cropped = scaled.copy(x, y, tw, th)
+
+    out = QPixmap(tw, th)
+    out.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, tw, th), radius * dpr, radius * dpr)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, cropped)
+    painter.end()
+    out.setDevicePixelRatio(dpr)
+    return out
+
+
+def _create_preview_card() -> tuple[QFrame, QLabel, QLabel, QLabel]:
+    """Create a sleek, rounded video thumbnail + title + channel/duration preview card."""
     card = QFrame()
     card.setObjectName("footerCard")
     row = QHBoxLayout(card)
-    row.setContentsMargins(10, 8, 10, 8)
-    row.setSpacing(12)
+    row.setContentsMargins(12, 10, 14, 10)
+    row.setSpacing(14)
 
     thumb = QLabel()
-    thumb.setFixedSize(160, 90)
+    thumb.setFixedSize(224, 126)
     thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    thumb.setStyleSheet("background: #0d1117; border-radius: 6px;")
+    thumb.setStyleSheet("background: transparent;")
+
+    meta_col = QVBoxLayout()
+    meta_col.setContentsMargins(0, 2, 0, 2)
+    meta_col.setSpacing(6)
+    meta_col.addStretch()
 
     title = QLabel()
     title.setWordWrap(True)
-    title.setStyleSheet("font-weight: 600; font-size: 10.5pt;")
+    title.setStyleSheet("font-weight: 700; font-size: 11pt;")
     title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
+    meta = QLabel()
+    meta.setProperty("role", "subtitle")
+    meta.setWordWrap(True)
+    meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    meta_col.addWidget(title)
+    meta_col.addWidget(meta)
+    meta_col.addStretch()
+
     row.addWidget(thumb)
-    row.addWidget(title, stretch=1)
+    row.addLayout(meta_col, stretch=1)
     card.setVisible(False)
-    return card, thumb, title
+    return card, thumb, title, meta
 
 
-def _apply_preview(card: QFrame, thumb_lbl: QLabel, title_lbl: QLabel, title: str, thumb_bytes: bytes) -> None:
+def _apply_preview(
+    card: QFrame,
+    thumb_lbl: QLabel,
+    title_lbl: QLabel,
+    meta_lbl: QLabel,
+    title: str,
+    thumb_bytes: bytes,
+    author: str = "",
+    length_seconds: int = 0,
+) -> None:
     clean_title = (title or "").strip()
     has_thumb = False
     if thumb_bytes:
         pix = QPixmap()
         if pix.loadFromData(thumb_bytes) and not pix.isNull():
-            scaled = pix.scaled(
-                thumb_lbl.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            thumb_lbl.setPixmap(scaled)
+            rounded = _rounded_pixmap(pix, thumb_lbl.width(), thumb_lbl.height(), radius=10)
+            thumb_lbl.setPixmap(rounded)
             thumb_lbl.setVisible(True)
             has_thumb = True
     if not has_thumb:
         thumb_lbl.clear()
         thumb_lbl.setVisible(False)
     title_lbl.setText(clean_title)
-    card.setVisible(bool(clean_title or has_thumb))
+    parts = [p for p in ((author or "").strip(), _format_duration(length_seconds)) if p]
+    meta_text = "  •  ".join(parts)
+    meta_lbl.setText(meta_text)
+    meta_lbl.setVisible(bool(meta_text))
+    card.setVisible(bool(clean_title or has_thumb or meta_text))
 
 
 class SinglePage(QWidget):
@@ -114,6 +176,10 @@ class SinglePage(QWidget):
         layout.setContentsMargins(2, 2, 10, 6)
         layout.setSpacing(10)
         layout.addWidget(_page_header("Single video", "Fetch available formats and download one YouTube video."))
+
+        self.preview_card, self.preview_thumb, self.preview_title, self.preview_meta = _create_preview_card()
+        layout.addWidget(self.preview_card)
+
         box = QGroupBox("Video details")
         form = QFormLayout(box)
         form.setSpacing(10)
@@ -160,9 +226,6 @@ class SinglePage(QWidget):
         form.addRow("", btn_wrap)
         layout.addWidget(box)
 
-        self.preview_card, self.preview_thumb, self.preview_title = _create_preview_card()
-        layout.addWidget(self.preview_card)
-
         layout.addWidget(_hint("Saved as {title}z.mp4 in the selected output folder."))
         layout.addStretch()
         scroll.setWidget(container)
@@ -176,14 +239,31 @@ class SinglePage(QWidget):
         if text.strip() != self._preview_url:
             self.clear_preview()
 
-    def set_preview(self, url: str, title: str, thumb_bytes: bytes) -> None:
+    def set_preview(
+        self,
+        url: str,
+        title: str,
+        thumb_bytes: bytes,
+        author: str = "",
+        length_seconds: int = 0,
+    ) -> None:
         self._preview_url = url.strip()
-        _apply_preview(self.preview_card, self.preview_thumb, self.preview_title, title, thumb_bytes)
+        _apply_preview(
+            self.preview_card,
+            self.preview_thumb,
+            self.preview_title,
+            self.preview_meta,
+            title,
+            thumb_bytes,
+            author=author,
+            length_seconds=length_seconds,
+        )
 
     def clear_preview(self) -> None:
         self._preview_url = ""
         self.preview_thumb.clear()
         self.preview_title.clear()
+        self.preview_meta.clear()
         self.preview_card.setVisible(False)
 
     def _sync_mode(self) -> None:
@@ -452,6 +532,10 @@ class AudioPage(QWidget):
         layout.setContentsMargins(2, 2, 10, 6)
         layout.setSpacing(10)
         layout.addWidget(_page_header("Audio only", "Download a YouTube video's audio stream as a 192 kbps MP3."))
+
+        self.preview_card, self.preview_thumb, self.preview_title, self.preview_meta = _create_preview_card()
+        layout.addWidget(self.preview_card)
+
         box = QGroupBox("Audio stream")
         form = QFormLayout(box)
         form.setSpacing(10)
@@ -478,9 +562,6 @@ class AudioPage(QWidget):
         form.addRow("", self.download_btn)
         layout.addWidget(box)
 
-        self.preview_card, self.preview_thumb, self.preview_title = _create_preview_card()
-        layout.addWidget(self.preview_card)
-
         layout.addWidget(
             _hint("Downloaded audio is converted to MP3 (192 kbps) using FFmpeg. Long files may take a moment.")
         )
@@ -496,14 +577,31 @@ class AudioPage(QWidget):
         if text.strip() != self._preview_url:
             self.clear_preview()
 
-    def set_preview(self, url: str, title: str, thumb_bytes: bytes) -> None:
+    def set_preview(
+        self,
+        url: str,
+        title: str,
+        thumb_bytes: bytes,
+        author: str = "",
+        length_seconds: int = 0,
+    ) -> None:
         self._preview_url = url.strip()
-        _apply_preview(self.preview_card, self.preview_thumb, self.preview_title, title, thumb_bytes)
+        _apply_preview(
+            self.preview_card,
+            self.preview_thumb,
+            self.preview_title,
+            self.preview_meta,
+            title,
+            thumb_bytes,
+            author=author,
+            length_seconds=length_seconds,
+        )
 
     def clear_preview(self) -> None:
         self._preview_url = ""
         self.preview_thumb.clear()
         self.preview_title.clear()
+        self.preview_meta.clear()
         self.preview_card.setVisible(False)
 
     def _sync_mode(self) -> None:

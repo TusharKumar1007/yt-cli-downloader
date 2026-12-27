@@ -230,9 +230,11 @@ class UiPolishTests(unittest.TestCase):
             try:
                 url = "https://www.youtube.com/watch?v=thumb123456"
                 window.single.url.setText(url)
-                window.single.set_preview(url, "Cool Video Title", png_bytes)
+                window.single.set_preview(url, "Cool Video Title", png_bytes, author="Cool Channel", length_seconds=125)
                 self.assertFalse(window.single.preview_card.isHidden())
                 self.assertEqual(window.single.preview_title.text(), "Cool Video Title")
+                self.assertIn("Cool Channel", window.single.preview_meta.text())
+                self.assertIn("2:05", window.single.preview_meta.text())
                 self.assertFalse(window.single.preview_thumb.pixmap().isNull())
 
                 # Changing URL clears stale thumbnail preview

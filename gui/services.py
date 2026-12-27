@@ -59,7 +59,7 @@ def fetch_resolutions_with_preview(url: str, blazing_fast: bool) -> dict:
     ctx = _ctx()
     resolutions = fetch_resolutions(url, blazing_fast)
     ctx.check()
-    meta = {"title": "", "thumbnail_url": ""}
+    meta = {"title": "", "thumbnail_url": "", "author": "", "length_seconds": 0}
     try:
         meta = fetch_video_metadata(url, ctx)
     except CancelledError:
@@ -75,6 +75,8 @@ def fetch_resolutions_with_preview(url: str, blazing_fast: bool) -> dict:
         "title": meta.get("title", ""),
         "thumbnail_url": meta.get("thumbnail_url", ""),
         "thumbnail_bytes": thumb_bytes,
+        "author": meta.get("author", ""),
+        "length_seconds": meta.get("length_seconds", 0),
     }
 
 
@@ -86,6 +88,8 @@ def list_audio_streams_with_preview(url: str) -> dict:
     title, items = list_audio_streams(url)
     ctx.check()
     thumb_bytes = b""
+    author = ""
+    length_seconds = 0
     try:
         meta = fetch_video_metadata(url, ctx)
         if meta.get("thumbnail_url"):
@@ -93,6 +97,8 @@ def list_audio_streams_with_preview(url: str) -> dict:
             thumb_bytes = fetch_thumbnail_bytes(meta["thumbnail_url"])
         if not title and meta.get("title"):
             title = meta["title"]
+        author = meta.get("author", "")
+        length_seconds = meta.get("length_seconds", 0)
     except CancelledError:
         raise
     except Exception as exc:
@@ -101,6 +107,8 @@ def list_audio_streams_with_preview(url: str) -> dict:
         "title": title,
         "items": items,
         "thumbnail_bytes": thumb_bytes,
+        "author": author,
+        "length_seconds": length_seconds,
     }
 
 

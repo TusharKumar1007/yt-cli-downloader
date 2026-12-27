@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -32,6 +33,7 @@ from gui.bootstrap import (
     logo_png_path,
     temp_links_file,
 )
+from gui.icons import svg_icon
 from gui.pages import (
     AudioPage,
     BatchPage,
@@ -80,6 +82,17 @@ from gui.settings_store import (
 from gui.theme import apply_theme
 from gui.widgets import PathRow
 from gui.workers import Job, JobManager
+
+NAV_ICONS = [
+    "single",
+    "batch",
+    "playlist",
+    "bookmark",
+    "audio",
+    "convert",
+    "tools",
+    "settings",
+]
 
 NAV = [
     "Single video",
@@ -149,6 +162,7 @@ class MainWindow(QMainWindow):
 
         self.nav = QListWidget()
         self.nav.setObjectName("navList")
+        self.nav.setIconSize(QSize(18, 18))
         for name in NAV:
             QListWidgetItem(name, self.nav)
         self.nav.setCurrentRow(0)
@@ -275,6 +289,7 @@ class MainWindow(QMainWindow):
         self._load_batch_file()
         self._refresh_bookmarks()
         self._refresh_temp_log()
+        self._apply_icons(self._theme)
         self.settings_page.theme.setCurrentText(self._theme)
         mode_idx = self.settings_page.error_mode.findData(self._error_mode)
         self.settings_page.error_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
@@ -494,11 +509,43 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 QMessageBox.warning(self, APP_NAME, str(exc))
 
+    def _apply_icons(self, theme: str) -> None:
+        nav_color = "#4b5563" if theme == "light" else "#b1bac4"
+        sec_color = "#24292f" if theme == "light" else "#c9d1d9"
+        for i, icon_name in enumerate(NAV_ICONS):
+            item = self.nav.item(i)
+            if item is not None:
+                item.setIcon(svg_icon(icon_name, nav_color, 18))
+        # Action buttons (white on primary/success/danger, tinted on secondary)
+        self.open_folder_btn.setIcon(svg_icon("folder", sec_color, 16))
+        self.copy_btn.setIcon(svg_icon("copy", sec_color, 16))
+        self.open_btn.setIcon(svg_icon("open", sec_color, 14))
+        self.cancel_btn.setIcon(svg_icon("cancel", "#ffffff", 16))
+        self.clear_log_btn.setIcon(svg_icon("trash", sec_color, 15))
+        self.save_btn.setIcon(svg_icon("export", sec_color, 15))
+        self.single.fetch_btn.setIcon(svg_icon("search", "#ffffff", 15))
+        self.single.download_btn.setIcon(svg_icon("download", "#ffffff", 16))
+        self.single.bookmark_btn.setIcon(svg_icon("bookmark", sec_color, 15))
+        self.batch.download_btn.setIcon(svg_icon("download", "#ffffff", 16))
+        self.playlist.fetch_btn.setIcon(svg_icon("search", sec_color, 15))
+        self.playlist.download_btn.setIcon(svg_icon("download", "#ffffff", 16))
+        self.playlist.bookmark_btn.setIcon(svg_icon("bookmark", sec_color, 15))
+        self.bookmarks.download_selected_btn.setIcon(svg_icon("download", "#ffffff", 16))
+        self.bookmarks.download_all_btn.setIcon(svg_icon("download", sec_color, 16))
+        self.bookmarks.remove_selected_btn.setIcon(svg_icon("trash", "#ffffff", 15))
+        self.bookmarks.remove_all_btn.setIcon(svg_icon("trash", "#ffffff", 15))
+        self.audio.fetch_btn.setIcon(svg_icon("search", sec_color, 15))
+        self.audio.download_btn.setIcon(svg_icon("download", "#ffffff", 16))
+        self.convert.convert_btn.setIcon(svg_icon("convert", "#ffffff", 16))
+        self.tools.fetch_silent_btn.setIcon(svg_icon("search", "#ffffff", 15))
+        self.tools.download_silent_btn.setIcon(svg_icon("download", "#ffffff", 16))
+
     def _change_theme(self, theme: str) -> None:
         app = QApplication.instance()
         apply_theme(app, theme)
         save_theme(theme)
         self._theme = theme
+        self._apply_icons(theme)
 
     def _change_error_mode(self, _index: int) -> None:
         mode = str(self.settings_page.error_mode.currentData() or "user")
@@ -531,6 +578,8 @@ class MainWindow(QMainWindow):
                 url,
                 payload.get("title", ""),
                 payload.get("thumbnail_bytes", b""),
+                author=payload.get("author", ""),
+                length_seconds=payload.get("length_seconds", 0),
             )
             if not items:
                 QMessageBox.warning(
@@ -706,6 +755,89 @@ class MainWindow(QMainWindow):
     def _refresh_bookmarks(self) -> None:
         self.bookmarks.set_items(read_bookmarks(bookmarks_file_gui()))
 
+    def _show_toast(self, message: str, kind: str = "success") -> None:
+        """Show a crisp, non-blocking rounded toast pill that fades in and out."""
+        toast = getattr(self, "_toast", None)
+        if toast is None:
+            toast = QLabel(self)
+            toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            toast.setWordWrap(False)
+            toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            effect = QGraphicsOpacityEffect(toast)
+            toast.setGraphicsEffect(effect)
+            self._toast = toast
+            self._toast_effect = effect
+            self._toast_anim = QPropertyAnimation(effect, b"opacity", self)
+            self._toast_timer = QTimer(self)
+            self._toast_timer.setSingleShot(True)
+            self._toast_timer.timeout.connect(self._fade_out_toast)
+            self._toast_hiding = False
+        bg = "#238636" if kind == "success" else "#1f6feb"
+        toast.setStyleSheet(
+            f"background: {bg}; color: #ffffff; font-weight: 600; font-size: 9.5pt;"
+            "border-radius: 10px; padding: 9px 16px;"
+        )
+        short = message if len(message) <= 68 else message[:65] + "…"
+        toast.setText(short)
+        toast.adjustSize()
+        x = max(16, (self.width() - toast.width()) // 2)
+        y = max(16, self.height() - toast.height() - 108)
+        toast.move(x, y)
+        toast.raise_()
+        toast.show()
+        self._toast_timer.stop()
+        self._toast_anim.stop()
+        if self._toast_hiding:
+            self._toast_hiding = False
+            self._toast_anim.finished.disconnect(toast.hide)
+        self._toast_anim.setDuration(180)
+        self._toast_anim.setStartValue(0.0)
+        self._toast_anim.setEndValue(1.0)
+        self._toast_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._toast_anim.start()
+        self._toast_timer.start(1800)
+
+    def _fade_out_toast(self) -> None:
+        toast = getattr(self, "_toast", None)
+        if toast is None:
+            return
+        self._toast_anim.stop()
+        self._toast_anim.setDuration(280)
+        self._toast_anim.setStartValue(self._toast_effect.opacity())
+        self._toast_anim.setEndValue(0.0)
+        self._toast_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        if not self._toast_hiding:
+            self._toast_hiding = True
+            self._toast_anim.finished.connect(toast.hide)
+        self._toast_anim.start()
+
+    def _flash_button(self, btn: QPushButton, temp_text: str, temp_name: str = "success") -> None:
+        """Briefly flash a button to confirm an action with a smooth visual reset."""
+        if getattr(btn, "_flashing", False):
+            return
+        btn._flashing = True  # type: ignore[attr-defined]
+        orig_text = btn.text()
+        orig_name = btn.objectName()
+        orig_icon = btn.icon()
+        btn.setText(temp_text)
+        btn.setObjectName(temp_name)
+        btn.setIcon(svg_icon("bookmark", "#ffffff", 15))
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+
+        def _restore():
+            try:
+                btn.setText(orig_text)
+                btn.setObjectName(orig_name)
+                btn.setIcon(orig_icon)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+                btn._flashing = False  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(1400, _restore)
+
     def _bookmark_single(self) -> None:
         url = self.single.url.text().strip()
         if not url:
@@ -716,8 +848,12 @@ class MainWindow(QMainWindow):
         self.bookmarks.set_items(items)
         if added:
             self._append_log(f"Bookmarked: {title}")
+            self._flash_button(self.single.bookmark_btn, "Saved!", "success")
+            self._show_toast(f"✓ Bookmarked: {title}", "success")
         else:
             self._append_log("This video is already in Bookmarks.")
+            self._flash_button(self.single.bookmark_btn, "Already saved", "secondary")
+            self._show_toast("Already in Bookmarks", "info")
 
     def _bookmark_playlist_selected(self) -> None:
         url = self.playlist.url.text().strip()
@@ -731,6 +867,12 @@ class MainWindow(QMainWindow):
         added, items = add_bookmarks(bookmarks_file_gui(), entries)
         self.bookmarks.set_items(items)
         self._append_log(f"Added {added} new bookmark(s) ({len(entries) - added} already saved).")
+        if added:
+            self._flash_button(self.playlist.bookmark_btn, f"Saved {added}!", "success")
+            self._show_toast(f"✓ Saved {added} video(s) to Bookmarks", "success")
+        else:
+            self._flash_button(self.playlist.bookmark_btn, "Already saved", "secondary")
+            self._show_toast("Selected videos are already in Bookmarks", "info")
 
     def _remove_bookmarks(self, only_selected: bool) -> None:
         path = bookmarks_file_gui()
@@ -842,7 +984,13 @@ class MainWindow(QMainWindow):
                     f"{item['index']}. {item['abr']} - {item['mime']} - {item['codec']}",
                     item["index"],
                 )
-            self.audio.set_preview(url, title, payload.get("thumbnail_bytes", b""))
+            self.audio.set_preview(
+                url,
+                title,
+                payload.get("thumbnail_bytes", b""),
+                author=payload.get("author", ""),
+                length_seconds=payload.get("length_seconds", 0),
+            )
             self._append_log(f"Title: {title}")
 
         self._run(list_audio_streams_with_preview, url, on_ok=ok)
