@@ -50,6 +50,7 @@ class UiPolishTests(unittest.TestCase):
             patch("gui.main_window.save_geometry"),
             patch("gui.main_window.load_geometry", return_value=None),
             patch("gui.main_window.temp_links_file", return_value=temp_log),
+            patch("gui.main_window.bookmarks_file_gui", return_value=tmp / "bookmarks.json"),
             patch("gui.main_window.load_error_mode", return_value="user"),
             patch("gui.main_window.save_error_mode"),
             patch("gui.pages.last_links_file", return_value=str(links)),
@@ -67,6 +68,22 @@ class UiPolishTests(unittest.TestCase):
             try:
                 # Window icon loaded from new dragon.ico
                 self.assertFalse(window.windowIcon().isNull())
+
+                # Fetch resolutions buttons use green success style
+                self.assertEqual(window.single.fetch_btn.objectName(), "success")
+                self.assertEqual(window.tools.fetch_silent_btn.objectName(), "success")
+
+                # Progress bar holds 100% after successful completion and resets to 0% on cancel/new start
+                window._set_busy(True)
+                self.assertEqual(window.progress.minimum(), 0)
+                self.assertEqual(window.progress.maximum(), 0)
+                window._set_busy(False, keep_progress=True)
+                self.assertEqual(window.progress.maximum(), 100)
+                self.assertEqual(window.progress.value(), 100)
+                window._set_busy(True)
+                self.assertEqual(window.progress.value(), 0)
+                window._set_busy(False, keep_progress=False)
+                self.assertEqual(window.progress.value(), 0)
 
                 # SinglePage play-after only enabled in High Quality mode
                 self.assertFalse(window.single.open_after.isEnabled())
@@ -192,6 +209,104 @@ class UiPolishTests(unittest.TestCase):
                 skip_line = "Skipped 5/455 (RegexMatchError: cipher not found)"
                 self.assertEqual(window._format_log_for_mode(retry_line), retry_line)
                 self.assertEqual(window._format_log_for_mode(skip_line), skip_line)
+            finally:
+                window.close()
+                for p in patches:
+                    p.stop()
+
+    def test_video_thumbnail_preview_set_and_clear(self):
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QImage
+
+        img = QImage(32, 18, QImage.Format.Format_ARGB32)
+        img.fill(0xFF1F6FEB)
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        png_bytes = bytes(buf.data())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            window, patches = self._make_window(tmp)
+            try:
+                url = "https://www.youtube.com/watch?v=thumb123456"
+                window.single.url.setText(url)
+                window.single.set_preview(url, "Cool Video Title", png_bytes)
+                self.assertFalse(window.single.preview_card.isHidden())
+                self.assertEqual(window.single.preview_title.text(), "Cool Video Title")
+                self.assertFalse(window.single.preview_thumb.pixmap().isNull())
+
+                # Changing URL clears stale thumbnail preview
+                window.single.url.setText("https://www.youtube.com/watch?v=other999999")
+                self.assertTrue(window.single.preview_card.isHidden())
+
+                # AudioPage preview behaves the same
+                window.audio.url.setText(url)
+                window.audio.set_preview(url, "Cool Audio Track", png_bytes)
+                self.assertFalse(window.audio.preview_card.isHidden())
+                self.assertEqual(window.audio.preview_title.text(), "Cool Audio Track")
+            finally:
+                window.close()
+                for p in patches:
+                    p.stop()
+
+    def test_bookmarks_save_from_single_and_playlist_and_remove_confirm(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QMessageBox
+
+        with tempfile.TemporaryDirectory() as tmp:
+            window, patches = self._make_window(tmp)
+            try:
+                # Initially empty -> action buttons disabled
+                self.assertEqual(window.bookmarks.video_list.count(), 0)
+                self.assertFalse(window.bookmarks.download_all_btn.isEnabled())
+                self.assertFalse(window.bookmarks.remove_all_btn.isEnabled())
+
+                # Bookmark from Single Video tab using fetched title
+                s_url = "https://www.youtube.com/watch?v=single12345"
+                window.single.url.setText(s_url)
+                window.single.set_preview(s_url, "Single Title", b"")
+                window._bookmark_single()
+                self.assertEqual(window.bookmarks.video_list.count(), 1)
+                self.assertEqual(window.bookmarks.video_list.item(0).text(), "1. Single Title")
+
+                # Duplicate save does not duplicate entry
+                window._bookmark_single()
+                self.assertEqual(window.bookmarks.video_list.count(), 1)
+
+                # Bookmark selected videos from Playlist tab with titles
+                p_url = "https://www.youtube.com/playlist?list=PLBM"
+                p_entries = [
+                    {"url": "https://www.youtube.com/watch?v=pl111111111", "title": "PL One"},
+                    {"url": "https://www.youtube.com/watch?v=pl222222222", "title": "PL Two"},
+                ]
+                window.playlist.url.setText(p_url)
+                window.playlist.set_videos(p_url, p_entries)
+                window.playlist.video_list.item(1).setCheckState(Qt.CheckState.Unchecked)
+                window._bookmark_playlist_selected()
+                self.assertEqual(window.bookmarks.video_list.count(), 2)
+                self.assertEqual(window.bookmarks.video_list.item(1).text(), "2. PL One")
+                self.assertTrue(window.bookmarks.download_all_btn.isEnabled())
+                self.assertTrue(window.bookmarks.remove_all_btn.isEnabled())
+
+                # Remove selected cancelled when user clicks No
+                window.bookmarks.video_list.item(0).setCheckState(Qt.CheckState.Checked)
+                self.assertTrue(window.bookmarks.remove_selected_btn.isEnabled())
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+                    window._remove_bookmarks(True)
+                self.assertEqual(window.bookmarks.video_list.count(), 2)
+
+                # Remove selected succeeds when user clicks Yes
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                    window._remove_bookmarks(True)
+                self.assertEqual(window.bookmarks.video_list.count(), 1)
+
+                # Remove all cancelled on No, cleared on Yes
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+                    window._remove_bookmarks(False)
+                self.assertEqual(window.bookmarks.video_list.count(), 1)
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                    window._remove_bookmarks(False)
+                self.assertEqual(window.bookmarks.video_list.count(), 0)
             finally:
                 window.close()
                 for p in patches:

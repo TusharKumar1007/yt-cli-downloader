@@ -115,6 +115,10 @@ def temp_links_file_gui() -> Path:
     return app_data_dir() / "temp_links.txt"
 
 
+def bookmarks_file_gui() -> Path:
+    return app_data_dir() / "bookmarks.json"
+
+
 def configure_webdriver_cache() -> Path:
     cache = app_data_dir() / "webdriver"
     os.environ["WDM_LOCAL"] = "1"

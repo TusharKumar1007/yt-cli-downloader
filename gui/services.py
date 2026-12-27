@@ -1,28 +1,14 @@
-"""GUI orchestration over core/."""
+"""GUI orchestration over core/ (heavy backend modules imported lazily for fast startup)."""
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
 
-from pytubefix.exceptions import RegexMatchError
-
 from core.errors import CancelledError, DragonError
-from core.ffmpeg_ops import combine_video_audio
-from core.ffmpeg_ops import convert_mp4_to_mp3 as core_convert
-from core.ffmpeg_ops import download_hls as core_hls
-from core.ffmpeg_ops import open_mp4_file, uptune_mp3 as core_uptune
 from core.links import read_links, write_links
 from core.paths import temp_links_file_gui
-from core.playlist import fetch_playlist_entries as core_fetch_playlist_entries
-from core.playlist import fetch_playlist_urls as core_fetch_playlist
 from core.progress import JobContext
-from core.youtube import download_audio as core_download_audio
-from core.youtube import download_batch_videos as core_batch
-from core.youtube import download_video_fast, download_video_more_res
-from core.youtube import download_video_without_audio as core_silent
-from core.youtube import get_available_resolutions, get_available_resolutions_fast
-from core.youtube import list_audio_streams as core_list_audio
 
 logger = logging.getLogger("dragon")
 
@@ -42,66 +28,172 @@ def prepare_runtime(output_dir: str) -> None:
 
 
 def fetch_resolutions(url: str, blazing_fast: bool) -> list[str]:
+    from core.youtube import get_available_resolutions, get_available_resolutions_fast
+
     ctx = _ctx()
     if blazing_fast:
         return list(get_available_resolutions_fast(url, ctx) or [])
     return list(get_available_resolutions(url, ctx) or [])
 
 
+def fetch_thumbnail_bytes(thumbnail_url: str, timeout: float = 8.0) -> bytes:
+    """Download thumbnail bytes safely; returns b'' on any failure."""
+    url = (thumbnail_url or "").strip()
+    if not url:
+        return b""
+    try:
+        from urllib.request import Request, urlopen
+
+        req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except Exception as exc:
+        logger.debug("Thumbnail download failed for %s: %s", url, exc)
+        return b""
+
+
+def fetch_resolutions_with_preview(url: str, blazing_fast: bool) -> dict:
+    """Fetch available resolutions plus video title and thumbnail bytes in one job."""
+    from core.youtube import fetch_video_metadata
+
+    ctx = _ctx()
+    resolutions = fetch_resolutions(url, blazing_fast)
+    ctx.check()
+    meta = {"title": "", "thumbnail_url": ""}
+    try:
+        meta = fetch_video_metadata(url, ctx)
+    except CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("Metadata preview skipped for %s: %s", url, exc)
+    thumb_bytes = b""
+    if meta.get("thumbnail_url"):
+        ctx.check()
+        thumb_bytes = fetch_thumbnail_bytes(meta["thumbnail_url"])
+    return {
+        "resolutions": resolutions,
+        "title": meta.get("title", ""),
+        "thumbnail_url": meta.get("thumbnail_url", ""),
+        "thumbnail_bytes": thumb_bytes,
+    }
+
+
+def list_audio_streams_with_preview(url: str) -> dict:
+    """Fetch audio stream options plus video title and thumbnail bytes in one job."""
+    from core.youtube import fetch_video_metadata
+
+    ctx = _ctx()
+    title, items = list_audio_streams(url)
+    ctx.check()
+    thumb_bytes = b""
+    try:
+        meta = fetch_video_metadata(url, ctx)
+        if meta.get("thumbnail_url"):
+            ctx.check()
+            thumb_bytes = fetch_thumbnail_bytes(meta["thumbnail_url"])
+        if not title and meta.get("title"):
+            title = meta["title"]
+    except CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("Audio thumbnail skipped for %s: %s", url, exc)
+    return {
+        "title": title,
+        "items": items,
+        "thumbnail_bytes": thumb_bytes,
+    }
+
+
 def list_audio_streams(url: str) -> tuple[str, list[dict]]:
+    from core.youtube import list_audio_streams as core_list_audio
+
     return core_list_audio(url, _ctx())
 
 
 def download_single_video(url: str, resolution: str, blazing_fast: bool, output_dir: str) -> dict:
+    from core.youtube import download_video_fast, download_video_more_res
+
     prepare_runtime(output_dir)
     ctx = _ctx()
     temp = temp_links_file_gui()
-    if blazing_fast:
-        title, code = download_video_fast(url, resolution, output_dir, temp, ctx)
-    else:
-        title, code = download_video_more_res(url, resolution, output_dir, temp, ctx)
-    if code == 404:
-        raise DragonError(f"No stream for {resolution}. Try another resolution or Blazing Fast.")
-    path = str(Path(output_dir) / f"{title}z.mp4")
-    return {"title": title, "path": path}
+    primary = download_video_fast if blazing_fast else download_video_more_res
+    fallback = download_video_more_res if blazing_fast else download_video_fast
+    primary_name = "Blazing Fast" if blazing_fast else "High Quality (WebM)"
+    fallback_name = "High Quality (WebM)" if blazing_fast else "Blazing Fast"
+
+    try:
+        title, code = primary(url, resolution, output_dir, temp, ctx)
+        if code != 404 and title and title != "No title":
+            return {"title": title, "path": str(Path(output_dir) / f"{title}z.mp4")}
+    except CancelledError:
+        raise
+    except Exception as exc:
+        ctx.check()
+        ctx.emit(f"{primary_name} failed ({exc.__class__.__name__}). Trying {fallback_name}...")
+
+    ctx.check()
+    ctx.emit(f"Falling back to {fallback_name}...")
+    title, code = fallback(url, resolution, output_dir, temp, ctx)
+    if code == 404 or not title or title == "No title":
+        raise DragonError(f"No stream for {resolution}. Try another resolution.")
+    ctx.emit(f"Downloaded using {fallback_name}.")
+    return {"title": title, "path": str(Path(output_dir) / f"{title}z.mp4")}
 
 
 def download_video_without_audio(url: str, resolution: str, output_dir: str) -> dict:
+    from core.youtube import download_video_without_audio as core_silent
+
     prepare_runtime(output_dir)
     return core_silent(url, resolution, output_dir, _ctx())
 
 
 def download_audio_choice(url: str, stream_index: int | None, use_default: bool, output_dir: str) -> dict:
+    from core.youtube import download_audio as core_download_audio
+
     prepare_runtime(output_dir)
     return core_download_audio(url, stream_index, use_default, output_dir, _ctx())
 
 
 def download_batch_videos(urls: list[str], resolution: str, output_dir: str) -> list[dict]:
+    from core.youtube import download_batch_videos as core_batch
+
     prepare_runtime(output_dir)
     return core_batch(urls, resolution, output_dir, temp_links_file_gui(), _ctx())
 
 
 def fetch_playlist_urls(playlist_url: str) -> list[str]:
+    from core.playlist import fetch_playlist_urls as core_fetch_playlist
+
     return core_fetch_playlist(playlist_url, _ctx())
 
 
 def fetch_playlist_entries(playlist_url: str) -> list[dict]:
+    from core.playlist import fetch_playlist_entries as core_fetch_playlist_entries
+
     return core_fetch_playlist_entries(playlist_url, _ctx())
 
 
 def convert_mp4_to_mp3(file_path: str, output_name: str, high_quality: bool, output_dir: str) -> str:
+    from core.ffmpeg_ops import convert_mp4_to_mp3 as core_convert
+
     return core_convert(file_path, output_name, high_quality, output_dir, _ctx())
 
 
 def uptune_mp3(file_path: str, output_dir: str) -> str:
+    from core.ffmpeg_ops import uptune_mp3 as core_uptune
+
     return core_uptune(file_path, output_dir, _ctx())
 
 
 def download_hls(hls_url: str, file_name: str, output_dir: str) -> str:
+    from core.ffmpeg_ops import download_hls as core_hls
+
     return core_hls(hls_url, file_name, output_dir, _ctx())
 
 
 def combine_files(video_path: str, audio_path: str, output_dir: str) -> str:
+    from core.ffmpeg_ops import combine_video_audio
+
     prepare_runtime(output_dir)
     if not video_path or not Path(video_path).is_file():
         raise DragonError("Select a valid video file.")
@@ -112,13 +204,15 @@ def combine_files(video_path: str, audio_path: str, output_dir: str) -> str:
 
 def open_file(path: str) -> None:
     if Path(path).is_file():
+        from core.ffmpeg_ops import open_mp4_file
+
         open_mp4_file(path)
 
 
 def friendly_pytube_error(exc: BaseException, dev_mode: bool = False) -> str:
     from urllib.error import HTTPError
 
-    from pytubefix.exceptions import AgeRestrictedError, ExtractError, VideoUnavailable
+    from pytubefix.exceptions import AgeRestrictedError, ExtractError, RegexMatchError, VideoUnavailable
 
     if isinstance(exc, CancelledError):
         return "Cancelled."

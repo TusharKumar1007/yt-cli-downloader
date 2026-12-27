@@ -150,7 +150,55 @@ class CoreTests(unittest.TestCase):
                     ctx=JobContext(),
                 )
         self.assertEqual((title, code), ("Recovered2", 0))
-        self.assertEqual(clients_tried, [None, "ANDROID_VR", "MWEB"])
+        self.assertEqual(clients_tried, [None, "ANDROID_VR", "IOS"])
+
+    def test_download_video_more_res_retries_past_fallback_regex_error(self):
+        from pytubefix.exceptions import RegexMatchError
+        from core.progress import JobContext
+        from core.youtube import download_video_more_res
+
+        clients_tried = []
+
+        def fake_make_yt(url, ctx, client=None):
+            clients_tried.append(client)
+            yt = MagicMock()
+            if client is None:
+                yt.streams.filter.side_effect = HTTPError(url, 403, "Forbidden", {}, None)
+                return yt
+            if client == "ANDROID_VR":
+                yt.streams.filter.side_effect = RegexMatchError("caller", "pattern")
+                return yt
+            yt.title = "RecoveredMore"
+            video = MagicMock(filesize=1024)
+            audio = MagicMock(filesize=1024)
+            stream_obj = MagicMock()
+            stream_obj.__bool__.return_value = True
+            stream_obj.first.return_value = video
+            stream_obj.order_by.return_value.desc.return_value.first.return_value = audio
+            yt.streams.filter.return_value = stream_obj
+            return yt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("core.youtube._make_youtube", side_effect=fake_make_yt),
+                patch("core.youtube.combine_video_audio"),
+                patch("core.youtube.delete_files_with_name"),
+            ):
+                title, code = download_video_more_res(
+                    "https://www.youtube.com/watch?v=11111111111",
+                    "720p",
+                    output_dir=tmp,
+                    temp_links_path=Path(tmp) / "temp.txt",
+                    ctx=JobContext(),
+                )
+        self.assertEqual((title, code), ("RecoveredMore", 0))
+        self.assertEqual(clients_tried, [None, "ANDROID_VR", "IOS"])
+
+    def test_is_retryable_client_error_handles_sabr_value_error(self):
+        from core.youtube import _is_retryable_client_error
+
+        self.assertTrue(_is_retryable_client_error(ValueError("Invalid SABR refresh")))
+        self.assertFalse(_is_retryable_client_error(ValueError("unrelated value error")))
 
     def test_batch_skips_failed_video_and_continues(self):
         from core.errors import DragonError
@@ -169,12 +217,35 @@ class CoreTests(unittest.TestCase):
             "https://www.youtube.com/watch?v=22222222222",
             "https://www.youtube.com/watch?v=33333333333",
         ]
-        with patch("core.youtube.download_video_fast", side_effect=fake_dl):
+        with (
+            patch("core.youtube.download_video_fast", side_effect=fake_dl),
+            patch("core.youtube.download_video_more_res", side_effect=DragonError("webm also blocked")),
+        ):
             results = download_batch_videos(urls, "720p", ctx=JobContext(log=logs.append))
 
         self.assertEqual(len(results), 2)
         self.assertTrue(any("Skipped 2/3" in m for m in logs))
         self.assertTrue(any("Summary: 2 downloaded, 1 skipped/failed." in m for m in logs))
+
+    def test_batch_falls_back_to_high_quality_webm_when_fast_fails(self):
+        from core.errors import DragonError
+        from core.progress import JobContext
+        from core.youtube import download_batch_videos
+
+        logs = []
+        with (
+            patch("core.youtube.download_video_fast", side_effect=DragonError("mp4 blocked")),
+            patch("core.youtube.download_video_more_res", return_value=("WebmOK", 0)) as m_webm,
+        ):
+            results = download_batch_videos(
+                ["https://www.youtube.com/watch?v=11111111111"],
+                "1080p",
+                ctx=JobContext(log=logs.append),
+            )
+        m_webm.assert_called_once()
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["title"], "WebmOK")
+        self.assertTrue(any("High Quality (WebM)" in m for m in logs))
 
     def test_progress_reports_speed_and_eta(self):
         from core.progress import JobContext, pytube_progress
@@ -313,6 +384,28 @@ class CoreTests(unittest.TestCase):
         }
         _walk_json_titles(payload, title_map)
         self.assertEqual(title_map, {"panel123456": "Track 250"})
+
+    def test_bookmarks_crud_and_title_upgrade(self):
+        from core.bookmarks import add_bookmarks, clear_bookmarks, read_bookmarks, remove_bookmarks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bookmarks.json"
+            self.assertEqual(read_bookmarks(path), [])
+            url = "https://www.youtube.com/watch?v=bm123456789"
+            added, items = add_bookmarks(path, [{"url": url, "title": url}])
+            self.assertEqual(added, 1)
+            self.assertEqual(items[0]["title"], url)
+            # Adding same URL with real title upgrades placeholder without duplicating
+            added2, items2 = add_bookmarks(path, [{"url": url, "title": "Real Title"}])
+            self.assertEqual(added2, 0)
+            self.assertEqual(len(items2), 1)
+            self.assertEqual(items2[0]["title"], "Real Title")
+            removed, remaining = remove_bookmarks(path, [url])
+            self.assertEqual(removed, 1)
+            self.assertEqual(remaining, [])
+            add_bookmarks(path, [{"url": url, "title": "Again"}])
+            clear_bookmarks(path)
+            self.assertEqual(read_bookmarks(path), [])
 
     def test_pick_best_video_stream_falls_back_to_lower_or_progressive(self):
         from core.youtube import _pick_best_video_stream

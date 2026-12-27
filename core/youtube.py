@@ -37,7 +37,15 @@ VALID_WEB_RES = {
     "4320p",
 }
 
-_DOWNLOAD_CLIENTS: tuple[str | None, ...] = (None, "ANDROID_VR", "MWEB", "WEB")
+_DOWNLOAD_CLIENTS: tuple[str | None, ...] = (
+    None,
+    "ANDROID_VR",
+    "IOS",
+    "TV_SIMPLY",
+    "TV",
+    "MWEB",
+    "WEB",
+)
 
 _RETRYABLE_CLIENT_ERRORS = (
     BotDetection,
@@ -57,7 +65,14 @@ def _is_http_403(exc: BaseException) -> bool:
 
 
 def _is_retryable_client_error(exc: BaseException) -> bool:
-    return _is_http_403(exc) or isinstance(exc, _RETRYABLE_CLIENT_ERRORS)
+    if _is_http_403(exc) or isinstance(exc, _RETRYABLE_CLIENT_ERRORS):
+        return True
+    text = str(exc).lower()
+    if isinstance(exc, ValueError) and ("sabr" in text or "potoken" in text or "po token" in text):
+        return True
+    if isinstance(exc, FileNotFoundError) and ("botguard" in text or "node" in text or "potoken" in text):
+        return True
+    return False
 
 
 def _make_youtube(video_url: str, ctx: JobContext, client: str | None = None) -> YouTube:
@@ -90,6 +105,25 @@ def get_available_resolutions_fast(video_url: str, ctx: JobContext | None = None
         if resolution and resolution not in resolutions:
             resolutions.append(resolution)
     return resolutions
+
+
+def fetch_video_metadata(video_url: str, ctx: JobContext | None = None) -> dict:
+    """Return {'title': str, 'thumbnail_url': str} without failing on missing thumbnail."""
+    ctx = ctx or JobContext()
+    ctx.check()
+    yt = YouTube(video_url, on_progress_callback=pytube_progress(ctx))
+    ctx.check()
+    title = ""
+    thumb_url = ""
+    try:
+        title = str(yt.title or "").strip()
+    except Exception:
+        title = ""
+    try:
+        thumb_url = str(yt.thumbnail_url or "").strip()
+    except Exception:
+        thumb_url = ""
+    return {"title": title, "thumbnail_url": thumb_url}
 
 
 def get_available_resolutions(video_url: str, ctx: JobContext | None = None) -> list[str]:
@@ -395,7 +429,17 @@ def download_video_more_res(
         except (UnicodeEncodeError, UnicodeDecodeError):
             return title, 0
         except RegexMatchError as exc:
-            raise DragonError("Invalid Url") from exc
+            if attempt == 0 and last_403 is None and "v=" not in video_url and "youtu.be/" not in video_url:
+                raise DragonError("Invalid Url") from exc
+            ctx.check()
+            last_403 = exc
+            if attempt + 1 < len(_DOWNLOAD_CLIENTS):
+                next_client = _DOWNLOAD_CLIENTS[attempt + 1] or "default"
+                ctx.emit(
+                    f"Client {client or 'default'} failed (RegexMatchError). "
+                    f"Retrying with {next_client}..."
+                )
+                continue
         except Exception as exc:
             if not _is_retryable_client_error(exc):
                 raise
@@ -457,21 +501,36 @@ def download_batch_videos(
         ctx.emit(f"Downloading {index}/{len(urls)}")
         title, code = None, 0
         try:
-            if default_res in ("480p", "1080p", "720p"):
-                title, code = download_video_fast(url, default_res, out, temp_links_path, ctx)
-                if code == 404:
-                    ctx.check()
-                    ctx.emit("Trying to download in 720p")
-                    title, code = download_video_fast(url, "720p", out, temp_links_path, ctx)
-            else:
-                title, code = download_video_fast(url, default_res, out, temp_links_path, ctx)
+            title, code = download_video_fast(url, default_res, out, temp_links_path, ctx)
+            if code == 404 and default_res != "720p":
+                ctx.check()
+                ctx.emit("Trying to download in 720p")
+                title, code = download_video_fast(url, "720p", out, temp_links_path, ctx)
         except CancelledError:
             raise
-        except Exception as exc:
+        except Exception as fast_exc:
             ctx.check()
-            failed.append(url)
-            ctx.emit(f"Skipped {index}/{len(urls)} ({exc.__class__.__name__}: {exc})")
-            continue
+            ctx.emit(f"Blazing Fast failed ({fast_exc.__class__.__name__}). Trying High Quality (WebM)...")
+            title, code = "No title", 404
+
+        if not title or code == 404 or title == "No title":
+            ctx.check()
+            try:
+                fallback_res = default_res if default_res in VALID_WEB_RES else "720p"
+                ctx.emit(f"Trying High Quality (WebM) at {fallback_res}...")
+                title, code = download_video_more_res(url, fallback_res, out, temp_links_path, ctx)
+                if code == 404 and fallback_res != "720p":
+                    ctx.check()
+                    ctx.emit("Trying High Quality (WebM) at 720p...")
+                    title, code = download_video_more_res(url, "720p", out, temp_links_path, ctx)
+            except CancelledError:
+                raise
+            except Exception as webm_exc:
+                ctx.check()
+                failed.append(url)
+                ctx.emit(f"Skipped {index}/{len(urls)} ({webm_exc.__class__.__name__}: {webm_exc})")
+                continue
+
         if title and code != 404 and title != "No title":
             results.append({"title": title, "path": str(Path(out) / f"{title}z.mp4"), "url": url})
         else:

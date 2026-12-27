@@ -115,6 +115,16 @@ QPushButton#danger:hover { background: #f85149; }
 QPushButton#danger:pressed { background: #b62324; }
 QPushButton#danger:disabled { background: #21262d; color: #484f58; border-color: #30363d; }
 
+QPushButton#success {
+  background: #238636;
+  color: #ffffff;
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+QPushButton#success:hover { background: #2ea043; }
+QPushButton#success:pressed { background: #196c2e; }
+QPushButton#success:disabled { background: #21262d; color: #484f58; border-color: #30363d; }
+
 QTabWidget::pane {
   background: #161b22;
   border: 1px solid #262c36;
@@ -283,6 +293,16 @@ QPushButton#danger {
 QPushButton#danger:hover { background: #a40e26; }
 QPushButton#danger:pressed { background: #82071e; }
 QPushButton#danger:disabled { background: #eaeef2; color: #8c959f; border-color: #d0d7de; }
+
+QPushButton#success {
+  background: #1a7f37;
+  color: #ffffff;
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+QPushButton#success:hover { background: #116329; }
+QPushButton#success:pressed { background: #0d4a1e; }
+QPushButton#success:disabled { background: #eaeef2; color: #8c959f; border-color: #d0d7de; }
 
 QTabWidget::pane {
   background: #ffffff;

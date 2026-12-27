@@ -52,10 +52,66 @@ def _page_header(title: str, subtitle: str) -> QWidget:
     return wrap
 
 
+def _create_preview_card() -> tuple[QFrame, QLabel, QLabel]:
+    """Create a compact, non-overlapping video thumbnail + title preview card."""
+    card = QFrame()
+    card.setObjectName("footerCard")
+    row = QHBoxLayout(card)
+    row.setContentsMargins(10, 8, 10, 8)
+    row.setSpacing(12)
+
+    thumb = QLabel()
+    thumb.setFixedSize(160, 90)
+    thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    thumb.setStyleSheet("background: #0d1117; border-radius: 6px;")
+
+    title = QLabel()
+    title.setWordWrap(True)
+    title.setStyleSheet("font-weight: 600; font-size: 10.5pt;")
+    title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    row.addWidget(thumb)
+    row.addWidget(title, stretch=1)
+    card.setVisible(False)
+    return card, thumb, title
+
+
+def _apply_preview(card: QFrame, thumb_lbl: QLabel, title_lbl: QLabel, title: str, thumb_bytes: bytes) -> None:
+    clean_title = (title or "").strip()
+    has_thumb = False
+    if thumb_bytes:
+        pix = QPixmap()
+        if pix.loadFromData(thumb_bytes) and not pix.isNull():
+            scaled = pix.scaled(
+                thumb_lbl.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            thumb_lbl.setPixmap(scaled)
+            thumb_lbl.setVisible(True)
+            has_thumb = True
+    if not has_thumb:
+        thumb_lbl.clear()
+        thumb_lbl.setVisible(False)
+    title_lbl.setText(clean_title)
+    card.setVisible(bool(clean_title or has_thumb))
+
+
 class SinglePage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = QVBoxLayout(self)
+        self._preview_url = ""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(2, 2, 10, 6)
         layout.setSpacing(10)
         layout.addWidget(_page_header("Single video", "Fetch available formats and download one YouTube video."))
         box = QGroupBox("Video details")
@@ -73,10 +129,13 @@ class SinglePage(QWidget):
         form.addRow("Mode", self.fast)
         form.addRow("", self.more)
         res_row = QHBoxLayout()
+        res_row.setContentsMargins(0, 0, 0, 0)
         self.resolutions = QComboBox()
+        self.resolutions.setMinimumHeight(32)
         self.resolutions.setToolTip("Resolutions fetched from YouTube for this video")
         self.fetch_btn = QPushButton("Fetch resolutions")
-        self.fetch_btn.setObjectName("secondary")
+        self.fetch_btn.setObjectName("success")
+        self.fetch_btn.setMinimumHeight(32)
         res_row.addWidget(self.resolutions, stretch=1)
         res_row.addWidget(self.fetch_btn)
         wrap = QWidget()
@@ -84,13 +143,48 @@ class SinglePage(QWidget):
         form.addRow("Resolution", wrap)
         self.open_after = QCheckBox("Play video when finished (High Quality mode)")
         form.addRow("", self.open_after)
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(8)
         self.download_btn = QPushButton("Download video")
-        form.addRow("", self.download_btn)
+        self.download_btn.setMinimumHeight(34)
+        self.bookmark_btn = QPushButton("Save to bookmarks")
+        self.bookmark_btn.setObjectName("secondary")
+        self.bookmark_btn.setMinimumHeight(34)
+        self.bookmark_btn.setToolTip("Save this video (with title) to Bookmarks to download later")
+        btn_row.addWidget(self.download_btn)
+        btn_row.addWidget(self.bookmark_btn)
+        btn_row.addStretch()
+        btn_wrap = QWidget()
+        btn_wrap.setLayout(btn_row)
+        form.addRow("", btn_wrap)
         layout.addWidget(box)
+
+        self.preview_card, self.preview_thumb, self.preview_title = _create_preview_card()
+        layout.addWidget(self.preview_card)
+
         layout.addWidget(_hint("Saved as {title}z.mp4 in the selected output folder."))
         layout.addStretch()
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
+
         self.fast.toggled.connect(self._sync_mode)
+        self.url.textChanged.connect(self._on_url_changed)
         self._sync_mode()
+
+    def _on_url_changed(self, text: str) -> None:
+        if text.strip() != self._preview_url:
+            self.clear_preview()
+
+    def set_preview(self, url: str, title: str, thumb_bytes: bytes) -> None:
+        self._preview_url = url.strip()
+        _apply_preview(self.preview_card, self.preview_thumb, self.preview_title, title, thumb_bytes)
+
+    def clear_preview(self) -> None:
+        self._preview_url = ""
+        self.preview_thumb.clear()
+        self.preview_title.clear()
+        self.preview_card.setVisible(False)
 
     def _sync_mode(self) -> None:
         self.open_after.setEnabled(self.more.isChecked())
@@ -244,9 +338,15 @@ class PlaylistPage(QWidget):
 
         action_row = QHBoxLayout()
         action_row.setContentsMargins(0, 6, 0, 0)
+        action_row.setSpacing(8)
         self.download_btn = QPushButton("Download playlist")
         self.download_btn.setMinimumHeight(36)
+        self.bookmark_btn = QPushButton("Bookmark selected")
+        self.bookmark_btn.setObjectName("secondary")
+        self.bookmark_btn.setMinimumHeight(36)
+        self.bookmark_btn.setToolTip("Save checked playlist videos (with titles) to Bookmarks")
         action_row.addWidget(self.download_btn)
+        action_row.addWidget(self.bookmark_btn)
         action_row.addStretch()
         layout.addLayout(action_row)
 
@@ -292,6 +392,7 @@ class PlaylistPage(QWidget):
             item = QListWidgetItem(f"{idx}. {title}")
             item.setToolTip(item_url)
             item.setData(Qt.ItemDataRole.UserRole, item_url)
+            item.setData(Qt.ItemDataRole.UserRole + 1, title)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked)
             self.video_list.addItem(item)
@@ -318,6 +419,16 @@ class PlaylistPage(QWidget):
                 picked.append(str(item.data(Qt.ItemDataRole.UserRole)))
         return picked
 
+    def selected_entries(self) -> list[dict]:
+        picked: list[dict] = []
+        for i in range(self.video_list.count()):
+            item = self.video_list.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                url = str(item.data(Qt.ItemDataRole.UserRole))
+                title = str(item.data(Qt.ItemDataRole.UserRole + 1) or url)
+                picked.append({"url": url, "title": title})
+        return picked
+
     def _update_count(self) -> None:
         total = self.video_list.count()
         selected = len(self.selected_urls())
@@ -327,7 +438,18 @@ class PlaylistPage(QWidget):
 class AudioPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = QVBoxLayout(self)
+        self._preview_url = ""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(2, 2, 10, 6)
         layout.setSpacing(10)
         layout.addWidget(_page_header("Audio only", "Download a YouTube video's audio stream as a 192 kbps MP3."))
         box = QGroupBox("Audio stream")
@@ -338,9 +460,12 @@ class AudioPage(QWidget):
         self.url.setClearButtonEnabled(True)
         form.addRow("Video URL", self.url)
         qrow = QHBoxLayout()
+        qrow.setContentsMargins(0, 0, 0, 0)
         self.qualities = QComboBox()
+        self.qualities.setMinimumHeight(32)
         self.fetch_btn = QPushButton("Fetch qualities")
         self.fetch_btn.setObjectName("secondary")
+        self.fetch_btn.setMinimumHeight(32)
         qrow.addWidget(self.qualities, stretch=1)
         qrow.addWidget(self.fetch_btn)
         wrap = QWidget()
@@ -349,14 +474,37 @@ class AudioPage(QWidget):
         self.use_default = QCheckBox("Use default 128 kbps AAC stream")
         form.addRow("", self.use_default)
         self.download_btn = QPushButton("Download MP3")
+        self.download_btn.setMinimumHeight(34)
         form.addRow("", self.download_btn)
         layout.addWidget(box)
+
+        self.preview_card, self.preview_thumb, self.preview_title = _create_preview_card()
+        layout.addWidget(self.preview_card)
+
         layout.addWidget(
             _hint("Downloaded audio is converted to MP3 (192 kbps) using FFmpeg. Long files may take a moment.")
         )
         layout.addStretch()
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
+
         self.use_default.toggled.connect(self._sync_mode)
+        self.url.textChanged.connect(self._on_url_changed)
         self._sync_mode()
+
+    def _on_url_changed(self, text: str) -> None:
+        if text.strip() != self._preview_url:
+            self.clear_preview()
+
+    def set_preview(self, url: str, title: str, thumb_bytes: bytes) -> None:
+        self._preview_url = url.strip()
+        _apply_preview(self.preview_card, self.preview_thumb, self.preview_title, title, thumb_bytes)
+
+    def clear_preview(self) -> None:
+        self._preview_url = ""
+        self.preview_thumb.clear()
+        self.preview_title.clear()
+        self.preview_card.setVisible(False)
 
     def _sync_mode(self) -> None:
         manual = not self.use_default.isChecked()
@@ -431,7 +579,7 @@ class ToolsPage(QWidget):
         self.silent_res = QComboBox()
         form.addRow("Silent video resolution", self.silent_res)
         self.fetch_silent_btn = QPushButton("Fetch resolutions")
-        self.fetch_silent_btn.setObjectName("secondary")
+        self.fetch_silent_btn.setObjectName("success")
         self.download_silent_btn = QPushButton("Download video only")
         row = QHBoxLayout()
         row.addWidget(self.fetch_silent_btn)
@@ -570,6 +718,144 @@ class SettingsPage(QWidget):
         layout.addStretch()
         scroll.setWidget(container)
         outer.addWidget(scroll)
+
+
+class BookmarksPage(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.addWidget(_page_header("Bookmarks", "Saved videos ready to download later."))
+
+        box = QGroupBox("Saved videos")
+        box_layout = QVBoxLayout(box)
+        box_layout.setSpacing(10)
+
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(0, 0, 0, 0)
+        top_bar.setSpacing(8)
+        self.count_label = QLabel("No bookmarks saved yet")
+        self.count_label.setProperty("role", "hint")
+        self.select_all_btn = QPushButton("Select all")
+        self.select_all_btn.setObjectName("secondary")
+        self.select_none_btn = QPushButton("Select none")
+        self.select_none_btn.setObjectName("secondary")
+        top_bar.addWidget(self.count_label, stretch=1)
+        top_bar.addWidget(self.select_all_btn)
+        top_bar.addWidget(self.select_none_btn)
+        box_layout.addLayout(top_bar)
+
+        self.video_list = QListWidget()
+        self.video_list.setMinimumHeight(140)
+        self.video_list.setUniformItemSizes(True)
+        box_layout.addWidget(self.video_list, stretch=1)
+
+        opts_row = QHBoxLayout()
+        opts_row.setContentsMargins(0, 0, 0, 0)
+        opts_row.setSpacing(14)
+        self.as_video = QRadioButton("Video")
+        self.as_audio = QRadioButton("Audio (128 kbps AAC to MP3)")
+        self.as_video.setChecked(True)
+        self.res_label = QLabel("Resolution")
+        self.resolution = QComboBox()
+        self.resolution.addItems(["720p", "360p", "480p", "1080p"])
+        self.resolution.setMinimumWidth(90)
+        opts_row.addWidget(QLabel("Format"))
+        opts_row.addWidget(self.as_video)
+        opts_row.addWidget(self.as_audio)
+        opts_row.addSpacing(10)
+        opts_row.addWidget(self.res_label)
+        opts_row.addWidget(self.resolution)
+        opts_row.addStretch()
+        box_layout.addLayout(opts_row)
+
+        layout.addWidget(box, stretch=1)
+
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 6, 0, 0)
+        action_row.setSpacing(8)
+        self.download_selected_btn = QPushButton("Download selected")
+        self.download_selected_btn.setMinimumHeight(34)
+        self.download_all_btn = QPushButton("Download all")
+        self.download_all_btn.setObjectName("secondary")
+        self.download_all_btn.setMinimumHeight(34)
+        self.remove_selected_btn = QPushButton("Remove selected")
+        self.remove_selected_btn.setObjectName("danger")
+        self.remove_selected_btn.setMinimumHeight(34)
+        self.remove_all_btn = QPushButton("Remove all")
+        self.remove_all_btn.setObjectName("danger")
+        self.remove_all_btn.setMinimumHeight(34)
+        action_row.addWidget(self.download_selected_btn)
+        action_row.addWidget(self.download_all_btn)
+        action_row.addStretch()
+        action_row.addWidget(self.remove_selected_btn)
+        action_row.addWidget(self.remove_all_btn)
+        layout.addLayout(action_row)
+
+        layout.addWidget(_hint("Save videos from the Single video or Playlist tabs to download them later."))
+
+        self.as_video.toggled.connect(self._sync_mode)
+        self.select_all_btn.clicked.connect(lambda: self.set_all_checked(True))
+        self.select_none_btn.clicked.connect(lambda: self.set_all_checked(False))
+        self.video_list.itemChanged.connect(lambda _item: self._update_state())
+        self._sync_mode()
+        self._update_state()
+
+    def _sync_mode(self) -> None:
+        is_video = self.as_video.isChecked()
+        self.res_label.setEnabled(is_video)
+        self.resolution.setEnabled(is_video)
+
+    def set_items(self, entries: list[dict]) -> None:
+        self.video_list.blockSignals(True)
+        self.video_list.clear()
+        for idx, entry in enumerate(entries, start=1):
+            url = str(entry.get("url", ""))
+            title = str(entry.get("title", "")).strip() or url
+            item = QListWidgetItem(f"{idx}. {title}")
+            item.setToolTip(url)
+            item.setData(Qt.ItemDataRole.UserRole, url)
+            item.setData(Qt.ItemDataRole.UserRole + 1, title)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.video_list.addItem(item)
+        self.video_list.blockSignals(False)
+        self._update_state()
+
+    def set_all_checked(self, checked: bool) -> None:
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self.video_list.blockSignals(True)
+        for i in range(self.video_list.count()):
+            self.video_list.item(i).setCheckState(state)
+        self.video_list.blockSignals(False)
+        self._update_state()
+
+    def all_urls(self) -> list[str]:
+        return [str(self.video_list.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.video_list.count())]
+
+    def selected_urls(self) -> list[str]:
+        picked: list[str] = []
+        for i in range(self.video_list.count()):
+            item = self.video_list.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                picked.append(str(item.data(Qt.ItemDataRole.UserRole)))
+        return picked
+
+    def _update_state(self) -> None:
+        total = self.video_list.count()
+        selected = len(self.selected_urls())
+        if total == 0:
+            self.count_label.setText("No bookmarks saved yet")
+        else:
+            self.count_label.setText(f"{selected} of {total} bookmarked video(s) selected")
+        has_any = total > 0
+        has_sel = selected > 0
+        self.select_all_btn.setEnabled(has_any)
+        self.select_none_btn.setEnabled(has_any)
+        self.download_all_btn.setEnabled(has_any)
+        self.remove_all_btn.setEnabled(has_any)
+        self.download_selected_btn.setEnabled(has_sel)
+        self.remove_selected_btn.setEnabled(has_sel)
 
 
 def confirm_clear(parent) -> bool:

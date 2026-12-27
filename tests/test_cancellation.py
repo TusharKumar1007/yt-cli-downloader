@@ -294,6 +294,7 @@ class WorkerAndGuiCancellationTests(unittest.TestCase):
             patch("gui.main_window.save_geometry"),
             patch("gui.main_window.load_geometry", return_value=None),
             patch("gui.main_window.temp_links_file", return_value=temp_log),
+            patch("gui.main_window.bookmarks_file_gui", return_value=tmp / "bookmarks.json"),
             patch("gui.pages.last_links_file", return_value=str(links)),
             patch("gui.pages.save_links_file"),
         ]

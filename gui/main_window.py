@@ -35,6 +35,7 @@ from gui.bootstrap import (
 from gui.pages import (
     AudioPage,
     BatchPage,
+    BookmarksPage,
     ConvertPage,
     PlaylistPage,
     SettingsPage,
@@ -42,7 +43,9 @@ from gui.pages import (
     ToolsPage,
     confirm_clear,
 )
+from core.bookmarks import add_bookmarks, clear_bookmarks, read_bookmarks, remove_bookmarks
 from core.errors import CancelledError
+from core.paths import bookmarks_file_gui
 from gui.progress_bridge import current_cancel, emit_log
 from gui.services import (
     combine_files,
@@ -55,7 +58,9 @@ from gui.services import (
     fetch_playlist_entries,
     fetch_playlist_urls,
     fetch_resolutions,
+    fetch_resolutions_with_preview,
     list_audio_streams,
+    list_audio_streams_with_preview,
     open_file,
     read_links,
     uptune_mp3,
@@ -80,6 +85,7 @@ NAV = [
     "Single video",
     "Batch",
     "Playlist",
+    "Bookmarks",
     "Audio",
     "Convert",
     "Tools",
@@ -173,6 +179,7 @@ class MainWindow(QMainWindow):
         self.single = SinglePage()
         self.batch = BatchPage()
         self.playlist = PlaylistPage()
+        self.bookmarks = BookmarksPage()
         self.audio = AudioPage()
         self.convert = ConvertPage()
         self.tools = ToolsPage()
@@ -181,6 +188,7 @@ class MainWindow(QMainWindow):
             self.single,
             self.batch,
             self.playlist,
+            self.bookmarks,
             self.audio,
             self.convert,
             self.tools,
@@ -265,6 +273,7 @@ class MainWindow(QMainWindow):
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self._connect()
         self._load_batch_file()
+        self._refresh_bookmarks()
         self._refresh_temp_log()
         self.settings_page.theme.setCurrentText(self._theme)
         mode_idx = self.settings_page.error_mode.findData(self._error_mode)
@@ -284,6 +293,7 @@ class MainWindow(QMainWindow):
     def _connect(self) -> None:
         self.single.fetch_btn.clicked.connect(self._fetch_single_res)
         self.single.download_btn.clicked.connect(self._download_single)
+        self.single.bookmark_btn.clicked.connect(self._bookmark_single)
         self.single.url.returnPressed.connect(self._fetch_single_res)
         self.batch.load_btn.clicked.connect(self._load_batch_file)
         self.batch.save_btn.clicked.connect(self._save_batch_file)
@@ -291,7 +301,12 @@ class MainWindow(QMainWindow):
         self.batch.download_btn.clicked.connect(self._download_batch)
         self.playlist.fetch_btn.clicked.connect(self._fetch_playlist)
         self.playlist.download_btn.clicked.connect(self._download_playlist)
+        self.playlist.bookmark_btn.clicked.connect(self._bookmark_playlist_selected)
         self.playlist.url.returnPressed.connect(self._fetch_playlist)
+        self.bookmarks.download_selected_btn.clicked.connect(lambda: self._download_bookmarks(True))
+        self.bookmarks.download_all_btn.clicked.connect(lambda: self._download_bookmarks(False))
+        self.bookmarks.remove_selected_btn.clicked.connect(lambda: self._remove_bookmarks(True))
+        self.bookmarks.remove_all_btn.clicked.connect(lambda: self._remove_bookmarks(False))
         self.audio.fetch_btn.clicked.connect(self._fetch_audio)
         self.audio.download_btn.clicked.connect(self._download_audio)
         self.audio.url.returnPressed.connect(self._fetch_audio)
@@ -341,6 +356,8 @@ class MainWindow(QMainWindow):
             self.batch.download_btn,
             self.playlist.fetch_btn,
             self.playlist.download_btn,
+            self.bookmarks.download_selected_btn,
+            self.bookmarks.download_all_btn,
             self.audio.fetch_btn,
             self.audio.download_btn,
             self.convert.convert_btn,
@@ -351,16 +368,17 @@ class MainWindow(QMainWindow):
             self.tools.uptune_btn,
         ]
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: bool, keep_progress: bool = False) -> None:
         self.cancel_btn.setEnabled(busy)
         for btn in self._task_buttons():
             btn.setEnabled(not busy)
         if busy:
+            self.progress.setValue(0)
             self.progress.setRange(0, 0)
             self.statusBar().showMessage("Working…")
         else:
             self.progress.setRange(0, 100)
-            self.progress.setValue(0)
+            self.progress.setValue(100 if keep_progress else 0)
 
     def _run(self, fn, *args, on_ok=None) -> None:
         if self.jobs.busy:
@@ -368,10 +386,13 @@ class MainWindow(QMainWindow):
             return
         job = Job(fn, *args)
         was_cancelled = False
+        succeeded = False
 
         def ok(result):
+            nonlocal succeeded
             if was_cancelled or job.cancel_event.is_set():
                 return
+            succeeded = True
             self._append_log("Done.")
             if on_ok:
                 on_ok(result)
@@ -398,11 +419,14 @@ class MainWindow(QMainWindow):
 
         def on_ended(j=job):
             self.jobs.clear_job(j)
+            cancelled = was_cancelled or j.cancel_event.is_set()
             if not self.jobs.busy:
-                self._set_busy(False)
-            if was_cancelled or j.cancel_event.is_set():
+                self._set_busy(False, keep_progress=(succeeded and not cancelled))
+            if cancelled:
                 self._refresh_temp_log()
                 self.statusBar().showMessage("Cancelled.")
+            elif succeeded:
+                self.statusBar().showMessage("Complete.")
             else:
                 self.statusBar().showMessage("Ready")
 
@@ -499,9 +523,15 @@ class MainWindow(QMainWindow):
             return
         save_last_url(url)
 
-        def ok(items):
+        def ok(payload):
+            items = payload.get("resolutions", [])
             self.single.resolutions.clear()
             self.single.resolutions.addItems(items)
+            self.single.set_preview(
+                url,
+                payload.get("title", ""),
+                payload.get("thumbnail_bytes", b""),
+            )
             if not items:
                 QMessageBox.warning(
                     self,
@@ -509,7 +539,7 @@ class MainWindow(QMainWindow):
                     "This video might be recently uploaded. Try after 24 hours or use Blazing Fast.",
                 )
 
-        self._run(fetch_resolutions, url, self.single.blazing(), on_ok=ok)
+        self._run(fetch_resolutions_with_preview, url, self.single.blazing(), on_ok=ok)
 
     def _download_single(self) -> None:
         url = self.single.url.text().strip()
@@ -673,6 +703,130 @@ class MainWindow(QMainWindow):
 
         self._run(run, on_ok=ok)
 
+    def _refresh_bookmarks(self) -> None:
+        self.bookmarks.set_items(read_bookmarks(bookmarks_file_gui()))
+
+    def _bookmark_single(self) -> None:
+        url = self.single.url.text().strip()
+        if not url:
+            QMessageBox.warning(self, APP_NAME, "Enter a video URL first.")
+            return
+        title = self.single.preview_title.text().strip() or url
+        added, items = add_bookmarks(bookmarks_file_gui(), [{"url": url, "title": title}])
+        self.bookmarks.set_items(items)
+        if added:
+            self._append_log(f"Bookmarked: {title}")
+        else:
+            self._append_log("This video is already in Bookmarks.")
+
+    def _bookmark_playlist_selected(self) -> None:
+        url = self.playlist.url.text().strip()
+        if not url or self.playlist.loaded_url() != url:
+            QMessageBox.information(self, APP_NAME, "Click Fetch playlist first so video titles can be bookmarked.")
+            return
+        entries = self.playlist.selected_entries()
+        if not entries:
+            QMessageBox.warning(self, APP_NAME, "Select at least one video to bookmark.")
+            return
+        added, items = add_bookmarks(bookmarks_file_gui(), entries)
+        self.bookmarks.set_items(items)
+        self._append_log(f"Added {added} new bookmark(s) ({len(entries) - added} already saved).")
+
+    def _remove_bookmarks(self, only_selected: bool) -> None:
+        path = bookmarks_file_gui()
+        if only_selected:
+            urls = self.bookmarks.selected_urls()
+            if not urls:
+                QMessageBox.warning(self, APP_NAME, "Select at least one bookmark to remove.")
+                return
+            answer = QMessageBox.question(
+                self,
+                APP_NAME,
+                f"Remove {len(urls)} selected bookmark(s)?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            removed, items = remove_bookmarks(path, urls)
+            self.bookmarks.set_items(items)
+            self._append_log(f"Removed {removed} bookmark(s).")
+        else:
+            urls = self.bookmarks.all_urls()
+            if not urls:
+                return
+            answer = QMessageBox.question(
+                self,
+                APP_NAME,
+                f"Remove all {len(urls)} bookmark(s)? This cannot be undone.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            clear_bookmarks(path)
+            self.bookmarks.set_items([])
+            self._append_log("All bookmarks removed.")
+
+    def _download_bookmarks(self, only_selected: bool) -> None:
+        urls = self.bookmarks.selected_urls() if only_selected else self.bookmarks.all_urls()
+        if not urls:
+            QMessageBox.warning(
+                self,
+                APP_NAME,
+                "Select at least one bookmark to download." if only_selected else "No bookmarks saved yet.",
+            )
+            return
+        out = self.output_dir()
+        if self.bookmarks.as_video.isChecked():
+            res = self.bookmarks.resolution.currentText()
+
+            def ok(results):
+                if results:
+                    last = results[-1]
+                    self._show_result(last.get("path", ""), last.get("title", ""))
+                    self._append_log("Download complete.")
+                else:
+                    self._append_log("No videos were downloaded.")
+                    self.result_label.setText("No videos were downloaded.")
+
+            self._run(download_batch_videos, urls, res, out, on_ok=ok)
+        else:
+            def run_audio_bookmarks():
+                cancel = current_cancel()
+                results = []
+                failed = 0
+                for index, item in enumerate(urls, start=1):
+                    if cancel is not None and cancel.is_set():
+                        raise CancelledError("Cancelled")
+                    emit_log(f"Downloading {index}/{len(urls)}")
+                    try:
+                        results.append(download_audio_choice(item, None, True, out))
+                    except CancelledError:
+                        raise
+                    except Exception as exc:
+                        if cancel is not None and cancel.is_set():
+                            raise CancelledError("Cancelled") from exc
+                        failed += 1
+                        emit_log(f"Skipped {index}/{len(urls)} ({exc.__class__.__name__}: {exc})")
+                        continue
+                    if cancel is not None and cancel.is_set():
+                        raise CancelledError("Cancelled")
+                if failed:
+                    emit_log(f"Summary: {len(results)} downloaded, {failed} skipped/failed.")
+                return results
+
+            def ok(results):
+                if results:
+                    last = results[-1]
+                    self._show_result(last.get("path", ""), last.get("title", ""))
+                    self._append_log("Download complete.")
+                else:
+                    self._append_log("No audio tracks were downloaded.")
+                    self.result_label.setText("No audio tracks were downloaded.")
+
+            self._run(run_audio_bookmarks, on_ok=ok)
+
     def _fetch_audio(self) -> None:
         url = self.audio.url.text().strip()
         if not url:
@@ -680,16 +834,18 @@ class MainWindow(QMainWindow):
             return
 
         def ok(payload):
-            title, items = payload
+            title = payload.get("title", "")
+            items = payload.get("items", [])
             self.audio.qualities.clear()
             for item in items:
                 self.audio.qualities.addItem(
                     f"{item['index']}. {item['abr']} - {item['mime']} - {item['codec']}",
                     item["index"],
                 )
+            self.audio.set_preview(url, title, payload.get("thumbnail_bytes", b""))
             self._append_log(f"Title: {title}")
 
-        self._run(list_audio_streams, url, on_ok=ok)
+        self._run(list_audio_streams_with_preview, url, on_ok=ok)
 
     def _download_audio(self) -> None:
         url = self.audio.url.text().strip()

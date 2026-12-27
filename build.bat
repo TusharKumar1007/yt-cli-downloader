@@ -26,7 +26,7 @@ if not exist "dist\Dragon\Dragon.exe" (
 
 echo Creating Dragon.zip ...
 if exist Dragon.zip del /f Dragon.zip
-powershell -NoProfile -Command "Compress-Archive -Path 'dist\Dragon\*' -DestinationPath 'Dragon.zip' -Force"
+python -c "import shutil; shutil.make_archive('Dragon', 'zip', 'dist/Dragon')"
 if errorlevel 1 exit /b 1
 
 set "ISCC="
