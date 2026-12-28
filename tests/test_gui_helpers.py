@@ -95,12 +95,14 @@ class UiPolishTests(unittest.TestCase):
                 window.playlist.as_video.setChecked(True)
                 self.assertTrue(window.playlist.resolution.isEnabled())
 
-                # BatchPage toggles resolution vs audio default
+                # BatchPage toggles resolution vs audio bitrate/format
                 self.assertTrue(window.batch.resolution.isEnabled())
-                self.assertFalse(window.batch.audio_default.isEnabled())
+                self.assertFalse(window.batch.audio_bitrate.isEnabled())
+                self.assertFalse(window.batch.audio_format.isEnabled())
                 window.batch.as_audio.setChecked(True)
                 self.assertFalse(window.batch.resolution.isEnabled())
-                self.assertTrue(window.batch.audio_default.isEnabled())
+                self.assertTrue(window.batch.audio_bitrate.isEnabled())
+                self.assertTrue(window.batch.audio_format.isEnabled())
 
                 # AudioPage disables manual quality controls when default is checked
                 self.assertTrue(window.audio.qualities.isEnabled())
@@ -117,13 +119,19 @@ class UiPolishTests(unittest.TestCase):
                 self.assertTrue(window.copy_btn.isEnabled())
                 self.assertTrue(window.open_btn.isEnabled())
 
-                # Log toggle hides and shows log cleanly
-                window._toggle_log()
-                self.assertTrue(window.log.isHidden())
+                # Log starts collapsed by default and toggles cleanly with resizable splitter
+                self.assertTrue(window.log_wrap.isHidden())
                 self.assertEqual(window.toggle_log_btn.text(), "Show log")
+                self.assertGreaterEqual(window.split.handleWidth(), 6)
                 window._toggle_log()
-                self.assertFalse(window.log.isHidden())
+                self.assertFalse(window.log_wrap.isHidden())
                 self.assertEqual(window.toggle_log_btn.text(), "Hide log")
+                window._toggle_log()
+                self.assertTrue(window.log_wrap.isHidden())
+                self.assertEqual(window.toggle_log_btn.text(), "Show log")
+
+                # Compatible ASCII filenames setting is OFF by default
+                self.assertFalse(window.settings_page.compatible_names.isChecked())
 
                 # Both themes apply without error
                 apply_theme(self.app, "light")

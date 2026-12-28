@@ -11,12 +11,13 @@ Both the **GUI** (`python gui_app.py`) and the original **CLI** (`python main.py
 - **Playlist download & preview** — fetch public playlists (with video titles for playlists of 100+ videos), select specific videos, and download as audio or video.
 - **Exact-resolution & smart stream fallback** — remembers the last working YouTube client (`default`, `ANDROID_VR`, `IOS`), does a fast cancellable 2-pass retry on transient errors, keeps your requested resolution by switching container (MP4 ⇄ WebM) before ever stepping down, and only falls back (`1080p` → `720p` → `480p` → … → progressive MP4) when neither container offers that resolution.
 - **Pause & Resume + offline safety** — pause/resume downloads without hurting speed across Single, Audio, Playlist, Batch, and Bookmarks. Automatically pauses when internet drops, prevents resuming while offline, and shows an offline banner plus toast notifications (amber offline, green `Back online`).
-- **Audio-only MP3 downloads** — download and convert YouTube audio streams to MP3 (192 kbps) via FFmpeg.
-- **Batch downloads** — download lists of URLs from a text file or pasted list.
+- **Audio downloads (USB-compatible MP3 & direct audio)** — choose bitrate (`192`, `160`, `128`, `96`, `64 kbps`, or `Best available`) with automatic fallback to the closest lower/higher bitrate, file size display in MB, non-SABR stream preference & alternate stream retry, and a choice between **MP3 (44.1 kHz stereo, ID3v2.3 — USB speaker compatible)** or **Direct audio** (`.m4a`/`.webm`, no conversion).
+- **Optional USB-compatible ASCII filenames** — opt-in toggle in **Settings** (off by default) that strips emojis & non-ASCII characters and keeps filenames short for older USB speakers and car stereos (with deterministic `track_<hash>` fallback for non-ASCII-only titles).
+- **Batch downloads** — download lists of URLs from a text file or pasted list as video or audio with full bitrate/format selection.
 - **Resilient playlists** — if a single video fails (HTTP 403, unavailable, or extraction error), it is logged, skipped, and summarized so the rest of the playlist finishes.
 - **Real cancellation** — cancels active stream downloads, paused jobs, playlist fetching/pagination, and running FFmpeg subprocesses cleanly while preserving completed downloads.
 - **Media tools** — convert local MP4 to MP3, re-encode MP3 to 192 kbps, download HLS (`.m3u8`) streams, and combine separate video/audio files.
-- **Modern UI & themes** — rounded controls, theme-aware SVG vector icons, dark & light themes, persistent settings in `%LOCALAPPDATA%\Dragon` (Windows) or `~/.dragon` (Linux/macOS), and a **General user / Developer** error display mode.
+- **Modern UI & themes** — rounded controls, theme-aware SVG vector icons, dark & light themes, a clean collapsible & resizable Activity log (hidden by default; toggle via **Show log**), persistent settings in `%LOCALAPPDATA%\Dragon` (Windows) or `~/.dragon` (Linux/macOS), and a **General user / Developer** error display mode.
 - **Silent background FFmpeg** — no flashing console window during merging or conversion on Windows.
 
 ## Project Structure

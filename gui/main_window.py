@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QStatusBar,
@@ -70,9 +71,11 @@ from gui.services import (
 )
 from gui.settings_store import (
     last_output_dir,
+    load_compatible_filenames,
     load_error_mode,
     load_geometry,
     load_theme,
+    save_compatible_filenames,
     save_error_mode,
     save_geometry,
     save_last_url,
@@ -119,6 +122,7 @@ class MainWindow(QMainWindow):
         self._last_result_path: str | None = None
         self._theme = load_theme()
         self._error_mode = load_error_mode()
+        self._compatible_names = load_compatible_filenames()
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -198,10 +202,13 @@ class MainWindow(QMainWindow):
         self.offline_banner.setVisible(False)
         content_layout.addWidget(self.offline_banner)
 
-        split = QSplitter(Qt.Orientation.Vertical)
-        split.setChildrenCollapsible(False)
+        self.split = QSplitter(Qt.Orientation.Vertical)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(6)
 
         self.stack = QStackedWidget()
+        self.stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.stack.setMinimumHeight(180)
         self.single = SinglePage()
         self.batch = BatchPage()
         self.playlist = PlaylistPage()
@@ -221,17 +228,16 @@ class MainWindow(QMainWindow):
             self.settings_page,
         ):
             self.stack.addWidget(page)
-        split.addWidget(self.stack)
+        self.split.addWidget(self.stack)
 
-        log_wrap = QWidget()
-        log_layout = QVBoxLayout(log_wrap)
+        self.log_wrap = QWidget()
+        self.log_wrap.setMinimumHeight(95)
+        log_layout = QVBoxLayout(self.log_wrap)
         log_layout.setContentsMargins(0, 4, 0, 0)
         log_layout.setSpacing(4)
         log_bar = QHBoxLayout()
         log_title = QLabel("Activity log")
         log_title.setProperty("role", "hint")
-        self.toggle_log_btn = QPushButton("Hide log")
-        self.toggle_log_btn.setObjectName("secondary")
         self.clear_log_btn = QPushButton("Clear")
         self.clear_log_btn.setObjectName("secondary")
         self.save_btn = QPushButton("Export log")
@@ -240,19 +246,19 @@ class MainWindow(QMainWindow):
         log_bar.addStretch()
         log_bar.addWidget(self.clear_log_btn)
         log_bar.addWidget(self.save_btn)
-        log_bar.addWidget(self.toggle_log_btn)
         log_layout.addLayout(log_bar)
 
         self.log = QPlainTextEdit()
         self.log.setObjectName("logView")
         self.log.setReadOnly(True)
         self.log.setPlaceholderText("Activity and download status messages appear here")
-        self.log.setMinimumHeight(90)
+        self.log.setMinimumHeight(56)
         log_layout.addWidget(self.log, stretch=1)
-        split.addWidget(log_wrap)
-        split.setStretchFactor(0, 4)
-        split.setStretchFactor(1, 1)
-        content_layout.addWidget(split, stretch=1)
+        self.log_wrap.setVisible(False)
+        self.split.addWidget(self.log_wrap)
+        self.split.setStretchFactor(0, 5)
+        self.split.setStretchFactor(1, 1)
+        content_layout.addWidget(self.split, stretch=1)
 
         footer = QFrame()
         footer.setObjectName("footerCard")
@@ -266,12 +272,16 @@ class MainWindow(QMainWindow):
         self.result_label.setProperty("role", "result")
         self.result_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         result_row.addWidget(self.result_label, stretch=1)
+        self.toggle_log_btn = QPushButton("Show log")
+        self.toggle_log_btn.setObjectName("secondary")
+        self.toggle_log_btn.setToolTip("Show or hide the detailed activity log")
         self.copy_btn = QPushButton("Copy path")
         self.copy_btn.setObjectName("secondary")
         self.copy_btn.setEnabled(False)
         self.open_btn = QPushButton("Open file")
         self.open_btn.setObjectName("secondary")
         self.open_btn.setEnabled(False)
+        result_row.addWidget(self.toggle_log_btn)
         result_row.addWidget(self.copy_btn)
         result_row.addWidget(self.open_btn)
         footer_layout.addLayout(result_row)
@@ -317,6 +327,7 @@ class MainWindow(QMainWindow):
         self.settings_page.theme.setCurrentText(self._theme)
         mode_idx = self.settings_page.error_mode.findData(self._error_mode)
         self.settings_page.error_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
+        self.settings_page.compatible_names.setChecked(self._compatible_names)
         geom = load_geometry()
         if geom:
             self.restoreGeometry(geom)
@@ -360,6 +371,7 @@ class MainWindow(QMainWindow):
         self.tools.copy_log_btn.clicked.connect(self._copy_temp_log)
         self.settings_page.theme.currentTextChanged.connect(self._change_theme)
         self.settings_page.error_mode.currentIndexChanged.connect(self._change_error_mode)
+        self.settings_page.compatible_names.toggled.connect(self._change_compatible_names)
         self.settings_page.help_btn.clicked.connect(self._about)
         self.pause_btn.clicked.connect(self._toggle_pause)
         self.cancel_btn.clicked.connect(self._cancel)
@@ -530,9 +542,13 @@ class MainWindow(QMainWindow):
         self._refresh_temp_log()
 
     def _toggle_log(self) -> None:
-        visible = self.log.isHidden()
-        self.log.setVisible(visible)
+        visible = self.log_wrap.isHidden()
+        self.log_wrap.setVisible(visible)
         self.toggle_log_btn.setText("Hide log" if visible else "Show log")
+        if visible:
+            total = max(self.split.height(), 480)
+            log_h = min(200, max(140, total // 3))
+            self.split.setSizes([total - log_h, log_h])
 
     def _open_output_folder(self) -> None:
         import os
@@ -613,6 +629,10 @@ class MainWindow(QMainWindow):
         self._error_mode = mode if mode in ("user", "developer") else "user"
         save_error_mode(self._error_mode)
 
+    def _change_compatible_names(self, enabled: bool) -> None:
+        self._compatible_names = bool(enabled)
+        save_compatible_filenames(self._compatible_names)
+
     def _about(self) -> None:
         QMessageBox.about(
             self,
@@ -670,7 +690,15 @@ class MainWindow(QMainWindow):
                 except Exception as exc:
                     QMessageBox.warning(self, APP_NAME, f"Could not open the file. Try opening it manually.\n{exc}")
 
-        self._run(download_single_video, url, res, blazing, self.output_dir(), on_ok=ok)
+        self._run(
+            download_single_video,
+            url,
+            res,
+            blazing,
+            self.output_dir(),
+            self._compatible_names,
+            on_ok=ok,
+        )
 
     def _load_batch_file(self) -> None:
         path = Path(self.batch.links_file.path() or "")
@@ -708,9 +736,11 @@ class MainWindow(QMainWindow):
                     self._show_result(results[-1]["path"], results[-1].get("title", ""))
                 self._append_log(f"Finished {len(results)} video(s).")
 
-            self._run(download_batch_videos, urls, res, out, on_ok=ok)
+            self._run(download_batch_videos, urls, res, out, self._compatible_names, on_ok=ok)
         else:
-            use_default = self.batch.audio_default.isChecked()
+            target_kbps = self.batch.audio_bitrate.currentData()
+            convert_to_mp3 = bool(self.batch.audio_format.currentData())
+            compat = self._compatible_names
 
             def run_audio_batch():
                 cancel = current_cancel()
@@ -721,7 +751,17 @@ class MainWindow(QMainWindow):
                         raise CancelledError("Cancelled")
                     emit_log(f"Downloading {index}/{len(urls)}")
                     try:
-                        results.append(download_audio_choice(url, None, use_default, out))
+                        results.append(
+                            download_audio_choice(
+                                url,
+                                None,
+                                False,
+                                out,
+                                target_kbps=target_kbps,
+                                convert_to_mp3=convert_to_mp3,
+                                compatible_names=compat,
+                            )
+                        )
                     except CancelledError:
                         raise
                     except Exception as exc:
@@ -766,8 +806,11 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, APP_NAME, "Select at least one video to download.")
                 return
         as_audio = self.playlist.as_audio.isChecked()
+        target_kbps = self.playlist.audio_bitrate.currentData()
+        convert_to_mp3 = bool(self.playlist.audio_format.currentData())
         res = self.playlist.resolution.currentText()
         out = self.output_dir()
+        compat = self._compatible_names
 
         def run():
             cancel = current_cancel()
@@ -786,7 +829,17 @@ class MainWindow(QMainWindow):
                     check_cancel()
                     emit_log(f"Downloading {index}/{len(links)}")
                     try:
-                        results.append(download_audio_choice(item, None, True, out))
+                        results.append(
+                            download_audio_choice(
+                                item,
+                                None,
+                                False,
+                                out,
+                                target_kbps=target_kbps,
+                                convert_to_mp3=convert_to_mp3,
+                                compatible_names=compat,
+                            )
+                        )
                     except CancelledError:
                         raise
                     except Exception as exc:
@@ -798,7 +851,7 @@ class MainWindow(QMainWindow):
                 if failed:
                     emit_log(f"Summary: {len(results)} downloaded, {failed} skipped/failed.")
             else:
-                results = download_batch_videos(links, res, out)
+                results = download_batch_videos(links, res, out, compatible_names=compat) if compat else download_batch_videos(links, res, out)
             check_cancel()
             return results
 
@@ -998,8 +1051,10 @@ class MainWindow(QMainWindow):
                     self._append_log("No videos were downloaded.")
                     self.result_label.setText("No videos were downloaded.")
 
-            self._run(download_batch_videos, urls, res, out, on_ok=ok)
+            self._run(download_batch_videos, urls, res, out, self._compatible_names, on_ok=ok)
         else:
+            compat = self._compatible_names
+
             def run_audio_bookmarks():
                 cancel = current_cancel()
                 results = []
@@ -1009,7 +1064,17 @@ class MainWindow(QMainWindow):
                         raise CancelledError("Cancelled")
                     emit_log(f"Downloading {index}/{len(urls)}")
                     try:
-                        results.append(download_audio_choice(item, None, True, out))
+                        results.append(
+                            download_audio_choice(
+                                item,
+                                None,
+                                False,
+                                out,
+                                target_kbps=192,
+                                convert_to_mp3=True,
+                                compatible_names=compat,
+                            )
+                        )
                     except CancelledError:
                         raise
                     except Exception as exc:
@@ -1068,6 +1133,7 @@ class MainWindow(QMainWindow):
             return
         use_default = self.audio.use_default.isChecked()
         index = self.audio.qualities.currentData()
+        convert_to_mp3 = bool(self.audio.audio_format.currentData())
         if not use_default and index is None:
             QMessageBox.warning(self, APP_NAME, "Fetch qualities and pick one, or use the default 128kbps option.")
             return
@@ -1075,7 +1141,17 @@ class MainWindow(QMainWindow):
         def ok(result):
             self._show_result(result["path"], result.get("title", ""))
 
-        self._run(download_audio_choice, url, index, use_default, self.output_dir(), on_ok=ok)
+        self._run(
+            download_audio_choice,
+            url,
+            index,
+            use_default,
+            self.output_dir(),
+            None,
+            convert_to_mp3,
+            self._compatible_names,
+            on_ok=ok,
+        )
 
     def _convert(self) -> None:
         src = self.convert.source.path()

@@ -22,7 +22,7 @@ from core.ffmpeg_ops import _run_ffmpeg, combine_video_audio, delete_files_with_
 from core.links import append_temp_link
 from core.paths import default_output_dir, get_ffmpeg_path, temp_links_file_cli
 from core.progress import JobContext, pytube_progress
-from core.text import normalize_resolution, sanitize_title
+from core.text import compatible_filename, normalize_resolution, sanitize_title
 
 logger = logging.getLogger("dragon")
 
@@ -245,37 +245,143 @@ def list_audio_streams(url: str, ctx: JobContext | None = None) -> tuple[str, li
     return title, items
 
 
-def _save_audio(stream_audio, output_path: str, yt_title: str, ctx: JobContext) -> str:
+def _parse_abr(abr: str | None) -> int:
+    text = (abr or "").lower().strip()
+    if text.endswith("kbps"):
+        text = text[:-4].strip()
+    elif text.endswith("k"):
+        text = text[:-1].strip()
+    digits = "".join(ch for ch in text if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def _is_sabr_stream(stream) -> bool:
+    return bool(getattr(stream, "is_sabr", False))
+
+
+def _pick_audio_stream(
+    audio_streams,
+    target_kbps: int | None = None,
+    prefer_aac: bool = False,
+    exclude_itags: set[int] | None = None,
+):
+    """Pick the best audio stream without failing when an exact bitrate is missing.
+
+    Prefers non-SABR streams (avoiding Invalid SABR refresh errors on IOS/throttled clients).
+    Order:
+    - prefer_aac: exact 128kbps mp4a.40.2 first, otherwise fall back to closest <= 128 / > 128.
+    - target_kbps is None: highest bitrate stream available.
+    - target_kbps given: exact match -> closest lower bitrate -> closest higher bitrate.
+    """
+    streams = list(audio_streams or [])
+    if exclude_itags:
+        streams = [s for s in streams if getattr(s, "itag", None) not in exclude_itags]
+    if not streams:
+        return None
+    non_sabr = [s for s in streams if not _is_sabr_stream(s)]
+    pool = non_sabr if non_sabr else streams
+    if prefer_aac:
+        for stream in pool:
+            if stream.abr == "128kbps" and "mp4a.40.2" in (stream.audio_codec or ""):
+                return stream
+        return _pick_audio_stream(pool, target_kbps=128, prefer_aac=False)
+
+    if target_kbps is None:
+        return max(pool, key=lambda s: _parse_abr(getattr(s, "abr", None)))
+
+    scored = [(_parse_abr(getattr(s, "abr", None)), s) for s in pool]
+    exact = [s for val, s in scored if val == target_kbps]
+    if exact:
+        return exact[0]
+    lower = [(val, s) for val, s in scored if 0 < val < target_kbps]
+    if lower:
+        return max(lower, key=lambda pair: pair[0])[1]
+    higher = [(val, s) for val, s in scored if val > target_kbps]
+    if higher:
+        return min(higher, key=lambda pair: pair[0])[1]
+    return pool[0]
+
+
+def _cleanup_file(path: str) -> None:
+    import os
+
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            logger.warning("Skipping delete for temp file %s", path)
+
+
+def _save_audio(
+    stream_audio,
+    output_path: str,
+    yt_title: str,
+    ctx: JobContext,
+    convert_to_mp3: bool = True,
+    mp3_bitrate_kbps: int = 192,
+) -> str:
     import os
 
     import ffmpeg
 
     ctx.check()
-    source_ext = stream_audio.mime_type.split("/")[-1]
+    source_ext = (stream_audio.mime_type or "audio/mp4").split("/")[-1].lower()
+    direct_ext = "m4a" if source_ext == "mp4" else source_ext
+
+    if not convert_to_mp3:
+        direct_file = os.path.join(output_path, f"{yt_title}.{direct_ext}")
+        try:
+            stream_audio.download(output_path=output_path, filename=os.path.basename(direct_file))
+            ctx.check()
+            return direct_file
+        except Exception:
+            _cleanup_file(direct_file)
+            raise
+
     temp_file = os.path.join(output_path, f"{yt_title}_temp.{source_ext}")
     final_file = os.path.join(output_path, f"{yt_title}.mp3")
+    bitrate = f"{max(48, min(320, int(mp3_bitrate_kbps or 192)))}k"
+
+    # Step 1: Download audio stream (let network/403/SABR errors propagate cleanly for retry/auto-pause)
     try:
         stream_audio.download(output_path=output_path, filename=os.path.basename(temp_file))
         ctx.check()
-        ctx.emit(f"Converting {yt_title} to MP3 (192 kbps)…")
+    except Exception:
+        _cleanup_file(temp_file)
+        raise
+
+    # Step 2: Convert downloaded audio stream to USB-speaker-compatible MP3
+    try:
+        ctx.emit(f"Converting {yt_title} to USB-compatible MP3 ({bitrate})…")
         stream = (
             ffmpeg.input(temp_file)
-            .output(final_file, format="mp3", audio_bitrate="192k")
+            .output(
+                final_file,
+                format="mp3",
+                acodec="libmp3lame",
+                audio_bitrate=bitrate,
+                ar=44100,
+                ac=2,
+                id3v2_version=3,
+            )
             .overwrite_output()
         )
         _run_ffmpeg(stream, cmd=get_ffmpeg_path(), ctx=ctx, output_path=final_file)
-        if os.path.exists(temp_file):
-            os.remove(temp_file)
+        _cleanup_file(temp_file)
     except CancelledError:
-        if os.path.exists(temp_file):
-            try:
-                os.remove(temp_file)
-            except OSError:
-                logger.warning("Skipping delete for temp file %s", temp_file)
+        _cleanup_file(temp_file)
         raise
     except Exception as exc:
+        _cleanup_file(temp_file)
         raise DragonError(f"Failed to convert to mp3: {exc}") from exc
     return final_file
+
+
+def _format_output_title(raw_title: str, compatible_names: bool = False, fallback: str = "track") -> str:
+    clean = sanitize_title(raw_title)
+    if compatible_names:
+        return compatible_filename(clean, fallback=fallback)
+    return clean
 
 
 def download_audio(
@@ -284,6 +390,9 @@ def download_audio(
     use_default: bool = False,
     output_dir: str | None = None,
     ctx: JobContext | None = None,
+    target_kbps: int | None = None,
+    convert_to_mp3: bool = True,
+    compatible_names: bool = False,
 ) -> dict:
     ctx = ctx or JobContext()
     ctx.check()
@@ -299,32 +408,86 @@ def download_audio(
             try:
                 yt = _make_youtube(url, ctx, client)
                 ctx.check()
-                audio_streams = yt.streams.filter(only_audio=True).order_by("abr").desc()
+                audio_streams = list(yt.streams.filter(only_audio=True).order_by("abr").desc())
                 ctx.check()
-                title = sanitize_title(yt.title)
-                selected = None
-                if use_default:
-                    for stream in audio_streams:
-                        if stream.abr == "128kbps" and "mp4a.40.2" in (stream.audio_codec or ""):
-                            selected = stream
-                            break
-                    if selected is None:
-                        raise DragonError("No suitable default stream found (128kbps AAC). Aborting.")
+                title = _format_output_title(yt.title, compatible_names=compatible_names, fallback="audio")
+                if not audio_streams:
+                    raise DragonError("No audio streams available for this video.")
+                if stream_index is not None and 1 <= stream_index <= len(audio_streams):
+                    candidates = [audio_streams[stream_index - 1]]
                 else:
-                    if stream_index is None or stream_index < 1 or stream_index > len(audio_streams):
-                        raise DragonError("Select a valid audio quality.")
-                    selected = audio_streams[stream_index - 1]
-                ctx.check()
-                ctx.emit(f"Downloading {title} ({selected.abr})...")
-                path = _save_audio(selected, out, title, ctx)
-                _remember_working_client(client)
-                ctx.emit(f"Audio download complete: {path}")
-                return {"title": title, "path": path, "abr": selected.abr}
+                    candidates = []
+                    tried_itags: set[int] = set()
+                    # Try best matching stream first, then alternate non-SABR streams on this client
+                    # (e.g., audio/mp4 128kbps if audio/webm 160kbps returns 403 or SABR).
+                    for _ in range(min(3, len(audio_streams))):
+                        cand = _pick_audio_stream(
+                            audio_streams,
+                            target_kbps=target_kbps,
+                            prefer_aac=(use_default and not tried_itags),
+                            exclude_itags=tried_itags,
+                        )
+                        if cand is None:
+                            break
+                        candidates.append(cand)
+                        itag = getattr(cand, "itag", None)
+                        if itag is not None:
+                            tried_itags.add(itag)
+                if not candidates:
+                    raise DragonError("No audio streams available for this video.")
+                mp3_kbps = target_kbps if (target_kbps and target_kbps >= 64) else 192
+                last_stream_err: BaseException | None = None
+                for cand_idx, selected in enumerate(candidates):
+                    chosen_kbps = _parse_abr(getattr(selected, "abr", None))
+                    if cand_idx == 0 and target_kbps is not None and chosen_kbps and chosen_kbps != target_kbps:
+                        ctx.emit(
+                            f"Requested {target_kbps} kbps unavailable — using {selected.abr}."
+                        )
+                    elif cand_idx > 0:
+                        ctx.emit(
+                            f"Retrying audio with alternate stream ({selected.abr}, {selected.mime_type})..."
+                        )
+                    size_bytes = getattr(selected, "filesize", 0) or 0
+                    size_mb = size_bytes / (1024 * 1024) if size_bytes else 0.0
+                    size_text = f", {size_mb:.2f} MB" if size_mb > 0 else ""
+                    ctx.check()
+                    ctx.emit(f"Downloading {title} ({selected.abr}{size_text})...")
+                    try:
+                        path = _save_audio(
+                            selected,
+                            out,
+                            title,
+                            ctx,
+                            convert_to_mp3=convert_to_mp3,
+                            mp3_bitrate_kbps=mp3_kbps,
+                        )
+                        _remember_working_client(client)
+                        ctx.emit(f"Audio download complete: {path}")
+                        return {"title": title, "path": path, "abr": selected.abr, "size_mb": round(size_mb, 2)}
+                    except CancelledError:
+                        raise
+                    except Exception as stream_exc:
+                        if _is_network_drop(stream_exc):
+                            raise
+                        if not _is_retryable_client_error(stream_exc):
+                            raise
+                        last_stream_err = stream_exc
+                        continue
+                if last_stream_err is not None:
+                    raise last_stream_err
             except CancelledError:
                 raise
             except Exception as exc:
                 if _is_network_drop(exc) and _pause_on_network_drop(ctx, url):
-                    return download_audio(url, stream_index, use_default, out, ctx)
+                    return download_audio(
+                        url,
+                        stream_index,
+                        use_default,
+                        out,
+                        ctx,
+                        target_kbps=target_kbps,
+                        convert_to_mp3=convert_to_mp3,
+                    )
                 if not _is_retryable_client_error(exc):
                     raise
                 ctx.check()
@@ -397,6 +560,7 @@ def download_video_fast(
     temp_links_path: Path | None = None,
     ctx: JobContext | None = None,
     _retry_count: int = 0,
+    compatible_names: bool = False,
 ) -> tuple[str, int]:
     ctx = ctx or JobContext()
     ctx.check()
@@ -420,7 +584,7 @@ def download_video_fast(
                     return "No title", 404
                 if fallback_desc:
                     ctx.emit(f"Requested {resolution} unavailable — using {fallback_desc}.")
-                title = sanitize_title(video_stream.title)
+                title = _format_output_title(video_stream.title, compatible_names=compatible_names, fallback="video")
                 total_bytes = (getattr(video_stream, "filesize", 0) or 0) + (
                     getattr(audio_stream, "filesize", 0) or 0 if audio_stream else 0
                 )
@@ -484,6 +648,7 @@ def download_video_more_res(
     temp_links_path: Path | None = None,
     ctx: JobContext | None = None,
     _retry_count: int = 0,
+    compatible_names: bool = False,
 ) -> tuple[str, int]:
     ctx = ctx or JobContext()
     ctx.check()
@@ -515,7 +680,7 @@ def download_video_more_res(
                         ctx.emit(f"Using {fallback_desc} to keep requested resolution.")
                     else:
                         ctx.emit(f"Requested {resolution} unavailable — using {fallback_desc}.")
-                title = sanitize_title(yt.title)
+                title = _format_output_title(yt.title, compatible_names=compatible_names, fallback="video")
                 filesize_mb = video.filesize / (1024 * 1024)
                 ctx.check()
                 ctx.emit(f"Downloading {title} in {resolution} resolution {filesize_mb:.2f} MB...")
@@ -609,6 +774,7 @@ def download_batch_videos(
     output_dir: str | None = None,
     temp_links_path: Path | None = None,
     ctx: JobContext | None = None,
+    compatible_names: bool = False,
 ) -> list[dict]:
     ctx = ctx or JobContext()
     ctx.check()
@@ -619,16 +785,17 @@ def download_batch_videos(
     ctx.emit(f"Number of videos at {default_res} to be downloaded: {len(urls)}")
     results: list[dict] = []
     failed: list[str] = []
+    extra = {"compatible_names": True} if compatible_names else {}
     for index, url in enumerate(urls, start=1):
         ctx.check()
         ctx.emit(f"Downloading {index}/{len(urls)}")
         title, code = None, 0
         try:
-            title, code = download_video_fast(url, default_res, out, temp_links_path, ctx)
+            title, code = download_video_fast(url, default_res, out, temp_links_path, ctx, **extra)
             if code == 404 and default_res != "720p":
                 ctx.check()
                 ctx.emit("Trying to download in 720p")
-                title, code = download_video_fast(url, "720p", out, temp_links_path, ctx)
+                title, code = download_video_fast(url, "720p", out, temp_links_path, ctx, **extra)
         except CancelledError:
             raise
         except Exception as fast_exc:
@@ -641,11 +808,11 @@ def download_batch_videos(
             try:
                 fallback_res = default_res if default_res in VALID_WEB_RES else "720p"
                 ctx.emit(f"Trying High Quality (WebM) at {fallback_res}...")
-                title, code = download_video_more_res(url, fallback_res, out, temp_links_path, ctx)
+                title, code = download_video_more_res(url, fallback_res, out, temp_links_path, ctx, **extra)
                 if code == 404 and fallback_res != "720p":
                     ctx.check()
                     ctx.emit("Trying High Quality (WebM) at 720p...")
-                    title, code = download_video_more_res(url, "720p", out, temp_links_path, ctx)
+                    title, code = download_video_more_res(url, "720p", out, temp_links_path, ctx, **extra)
             except CancelledError:
                 raise
             except Exception as webm_exc:

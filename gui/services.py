@@ -123,7 +123,13 @@ def list_audio_streams(url: str) -> tuple[str, list[dict]]:
     return core_list_audio(url, _ctx())
 
 
-def download_single_video(url: str, resolution: str, blazing_fast: bool, output_dir: str) -> dict:
+def download_single_video(
+    url: str,
+    resolution: str,
+    blazing_fast: bool,
+    output_dir: str,
+    compatible_names: bool = False,
+) -> dict:
     from core.youtube import download_video_fast, download_video_more_res
 
     prepare_runtime(output_dir)
@@ -136,7 +142,7 @@ def download_single_video(url: str, resolution: str, blazing_fast: bool, output_
 
     primary_error: Exception | None = None
     try:
-        title, code = primary(url, resolution, output_dir, temp, ctx)
+        title, code = primary(url, resolution, output_dir, temp, ctx, compatible_names=compatible_names)
         if code != 404 and title and title != "No title":
             return {"title": title, "path": str(Path(output_dir) / f"{title}z.mp4")}
     except CancelledError:
@@ -152,7 +158,7 @@ def download_single_video(url: str, resolution: str, blazing_fast: bool, output_
 
     ctx.check()
     ctx.emit(f"Falling back to {fallback_name}...")
-    title, code = fallback(url, resolution, output_dir, temp, ctx)
+    title, code = fallback(url, resolution, output_dir, temp, ctx, compatible_names=compatible_names)
     if code == 404 or not title or title == "No title":
         if primary_error is not None:
             raise DragonError(f"Could not download {resolution}. {primary_error}") from primary_error
@@ -168,18 +174,47 @@ def download_video_without_audio(url: str, resolution: str, output_dir: str) -> 
     return core_silent(url, resolution, output_dir, _ctx())
 
 
-def download_audio_choice(url: str, stream_index: int | None, use_default: bool, output_dir: str) -> dict:
+def download_audio_choice(
+    url: str,
+    stream_index: int | None,
+    use_default: bool,
+    output_dir: str,
+    target_kbps: int | None = None,
+    convert_to_mp3: bool = True,
+    compatible_names: bool = False,
+) -> dict:
     from core.youtube import download_audio as core_download_audio
 
     prepare_runtime(output_dir)
-    return core_download_audio(url, stream_index, use_default, output_dir, _ctx())
+    return core_download_audio(
+        url,
+        stream_index,
+        use_default,
+        output_dir,
+        _ctx(),
+        target_kbps=target_kbps,
+        convert_to_mp3=convert_to_mp3,
+        compatible_names=compatible_names,
+    )
 
 
-def download_batch_videos(urls: list[str], resolution: str, output_dir: str) -> list[dict]:
+def download_batch_videos(
+    urls: list[str],
+    resolution: str,
+    output_dir: str,
+    compatible_names: bool = False,
+) -> list[dict]:
     from core.youtube import download_batch_videos as core_batch
 
     prepare_runtime(output_dir)
-    return core_batch(urls, resolution, output_dir, temp_links_file_gui(), _ctx())
+    return core_batch(
+        urls,
+        resolution,
+        output_dir,
+        temp_links_file_gui(),
+        _ctx(),
+        compatible_names=compatible_names,
+    )
 
 
 def fetch_playlist_urls(playlist_url: str) -> list[str]:

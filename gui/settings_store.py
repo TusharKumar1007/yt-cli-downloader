@@ -82,3 +82,16 @@ def save_error_mode(mode: str) -> None:
     store = settings()
     store.setValue("ui/error_mode", clean)
     store.sync()
+
+
+def load_compatible_filenames() -> bool:
+    raw = settings().value("downloads/compatible_filenames", False)
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def save_compatible_filenames(enabled: bool) -> None:
+    store = settings()
+    store.setValue("downloads/compatible_filenames", bool(enabled))
+    store.sync()

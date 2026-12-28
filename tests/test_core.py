@@ -28,6 +28,22 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(sanitize_filename("My Video 1"), "My Video 1")
         self.assertNotIn("!", sanitize_filename("hi!"))
 
+    def test_compatible_filename_usb_safe(self):
+        from core.text import compatible_filename
+
+        # Mixed Hindi + emoji + English keeps clean ASCII part
+        res = compatible_filename("सुना है तू सुनता है 😭🔱 Special Mahadev Bhajan Song")
+        self.assertTrue(res.isascii())
+        self.assertIn("Special_Mahadev_Bhajan_Song", res)
+        # Pure non-ASCII title produces deterministic short ASCII fallback (no overwrite)
+        h1 = compatible_filename("राम भजन एक")
+        h2 = compatible_filename("राम भजन दो")
+        self.assertTrue(h1.isascii() and h1.startswith("track_"))
+        self.assertNotEqual(h1, h2)
+        # Long title truncated cleanly
+        long_name = compatible_filename("A" * 120, max_len=60)
+        self.assertLessEqual(len(long_name), 60)
+
     def test_normalize_resolution_default_720p(self):
         self.assertEqual(normalize_resolution(""), "720p")
         self.assertEqual(normalize_resolution("720"), "720p")
@@ -306,6 +322,90 @@ class CoreTests(unittest.TestCase):
         self.assertIs(video, s_720_webm)
         self.assertIs(aud, audio)
         self.assertEqual(desc, "720p (video/webm)")
+
+    def test_pick_audio_stream_fallback_and_direct_save(self):
+        from core.progress import JobContext
+        from core.youtube import _pick_audio_stream, _save_audio
+
+        s_48 = MagicMock(abr="48kbps", audio_codec="opus")
+        s_96 = MagicMock(abr="96kbps", audio_codec="opus")
+        s_160 = MagicMock(abr="160kbps", audio_codec="opus")
+
+        # Empty returns None
+        self.assertIsNone(_pick_audio_stream([], target_kbps=128))
+        # Target missing -> picks closest lower first (96 before 160)
+        self.assertIs(_pick_audio_stream([s_48, s_96, s_160], target_kbps=128), s_96)
+        # No lower exists -> picks closest higher (160)
+        self.assertIs(_pick_audio_stream([s_160], target_kbps=128), s_160)
+        # prefer_aac missing exact 128kbps AAC -> falls back cleanly instead of failing
+        self.assertIs(_pick_audio_stream([s_48, s_96, s_160], prefer_aac=True), s_96)
+        # None target -> picks highest bitrate
+        self.assertIs(_pick_audio_stream([s_48, s_96, s_160], target_kbps=None), s_160)
+
+        # Direct audio skips FFmpeg and saves .m4a
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_stream = MagicMock(mime_type="audio/mp4")
+
+            def fake_download(output_path, filename):
+                (Path(output_path) / filename).write_bytes(b"audio")
+
+            fake_stream.download.side_effect = fake_download
+            with patch("core.youtube._run_ffmpeg") as mock_ff:
+                out = _save_audio(fake_stream, tmp, "Song", JobContext(), convert_to_mp3=False)
+            mock_ff.assert_not_called()
+            self.assertTrue(out.endswith("Song.m4a"))
+            self.assertTrue(Path(out).is_file())
+
+    def test_save_audio_propagates_download_error_and_prefers_non_sabr(self):
+        from core.progress import JobContext
+        from core.youtube import _pick_audio_stream, _save_audio, download_audio
+
+        s_sabr = MagicMock(itag=251, abr="160kbps", mime_type="audio/webm", is_sabr=True, filesize=1000)
+        s_clean = MagicMock(itag=140, abr="128kbps", mime_type="audio/mp4", is_sabr=False, filesize=900)
+        self.assertIs(_pick_audio_stream([s_sabr, s_clean], target_kbps=160), s_clean)
+
+        # _save_audio must NOT wrap download ValueError as "Failed to convert to mp3"
+        with tempfile.TemporaryDirectory() as tmp:
+            s_fail = MagicMock(mime_type="audio/webm")
+
+            def fail_dl(output_path, filename):
+                (Path(output_path) / filename).write_bytes(b"partial")
+                raise ValueError("Invalid SABR refresh")
+
+            s_fail.download.side_effect = fail_dl
+            with patch("core.youtube._run_ffmpeg") as mock_ff:
+                with self.assertRaises(ValueError):
+                    _save_audio(s_fail, tmp, "Bhajan", JobContext(), convert_to_mp3=True)
+                mock_ff.assert_not_called()
+            self.assertFalse((Path(tmp) / "Bhajan_temp.webm").exists())
+
+        # download_audio falls back to alternate stream on same client after SABR error
+        s_bad = MagicMock(itag=251, abr="160kbps", mime_type="audio/webm", is_sabr=False, filesize=2048)
+        s_good = MagicMock(itag=140, abr="128kbps", mime_type="audio/mp4", is_sabr=False, filesize=1024)
+        tried = []
+
+        def fake_save(stream, out, title, ctx, **_kwargs):
+            tried.append(stream.itag)
+            if stream.itag == 251:
+                raise ValueError("Invalid SABR refresh")
+            return str(Path(out) / f"{title}.mp3")
+
+        fake_yt = MagicMock(title="Bhajan")
+        fake_yt.streams.filter.return_value.order_by.return_value.desc.return_value = [s_bad, s_good]
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("core.youtube._make_youtube", return_value=fake_yt),
+                patch("core.youtube._save_audio", side_effect=fake_save),
+            ):
+                res = download_audio(
+                    "https://youtu.be/test123",
+                    output_dir=tmp,
+                    ctx=JobContext(),
+                    target_kbps=160,
+                    convert_to_mp3=True,
+                )
+        self.assertEqual(tried, [251, 140])
+        self.assertEqual(res["abr"], "128kbps")
 
     def test_batch_skips_failed_video_and_continues(self):
         from core.errors import DragonError

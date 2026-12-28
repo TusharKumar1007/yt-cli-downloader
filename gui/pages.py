@@ -301,6 +301,7 @@ class BatchPage(QWidget):
         form.addLayout(btns)
         self.links_edit = QPlainTextEdit()
         self.links_edit.setPlaceholderText("Paste one YouTube URL per line")
+        self.links_edit.setMinimumHeight(80)
         form.addWidget(self.links_edit)
         row = QHBoxLayout()
         self.as_video = QRadioButton("Download as video")
@@ -311,15 +312,32 @@ class BatchPage(QWidget):
         row.addStretch()
         form.addLayout(row)
         qrow = QHBoxLayout()
+        qrow.setSpacing(10)
         self.res_label = QLabel("Video resolution")
         qrow.addWidget(self.res_label)
         self.resolution = QComboBox()
         self.resolution.addItems(["720p", "360p", "480p", "1080p"])
         self.resolution.setToolTip("Preferred resolution (falls back to 720p if unavailable)")
         qrow.addWidget(self.resolution)
-        self.audio_default = QCheckBox("Use default 128 kbps AAC for audio")
-        self.audio_default.setChecked(True)
-        qrow.addWidget(self.audio_default)
+        self.audio_label = QLabel("Audio")
+        qrow.addWidget(self.audio_label)
+        self.audio_bitrate = QComboBox()
+        for label, kbps in (
+            ("192 kbps (Best MP3)", 192),
+            ("160 kbps", 160),
+            ("128 kbps (USB standard)", 128),
+            ("96 kbps", 96),
+            ("64 kbps", 64),
+            ("Best available", None),
+        ):
+            self.audio_bitrate.addItem(label, kbps)
+        self.audio_bitrate.setToolTip("Preferred bitrate — automatically picks closest lower/higher if unavailable")
+        qrow.addWidget(self.audio_bitrate)
+        self.audio_format = QComboBox()
+        self.audio_format.addItem("MP3 (USB compatible)", True)
+        self.audio_format.addItem("Direct audio (no convert)", False)
+        self.audio_format.setToolTip("MP3 44.1 kHz stereo works on most USB speakers; Direct skips FFmpeg conversion")
+        qrow.addWidget(self.audio_format)
         qrow.addStretch()
         form.addLayout(qrow)
         self.download_btn = QPushButton("Download all")
@@ -334,7 +352,9 @@ class BatchPage(QWidget):
         is_video = self.as_video.isChecked()
         self.res_label.setEnabled(is_video)
         self.resolution.setEnabled(is_video)
-        self.audio_default.setEnabled(not is_video)
+        self.audio_label.setEnabled(not is_video)
+        self.audio_bitrate.setEnabled(not is_video)
+        self.audio_format.setEnabled(not is_video)
 
     def urls(self) -> list[str]:
         return [line.strip() for line in self.links_edit.toPlainText().splitlines() if line.strip()]
@@ -377,17 +397,33 @@ class PlaylistPage(QWidget):
         opts_row.setSpacing(14)
         fmt_label = QLabel("Format")
         fmt_label.setMinimumWidth(90)
-        self.as_audio = QRadioButton("Audio (128 kbps AAC to MP3)")
+        self.as_audio = QRadioButton("Audio")
         self.as_video = QRadioButton("Video")
         self.as_audio.setChecked(True)
+        self.audio_bitrate = QComboBox()
+        for label, kbps in (
+            ("192 kbps MP3", 192),
+            ("160 kbps", 160),
+            ("128 kbps (USB)", 128),
+            ("96 kbps", 96),
+            ("64 kbps", 64),
+            ("Best available", None),
+        ):
+            self.audio_bitrate.addItem(label, kbps)
+        self.audio_bitrate.setToolTip("Preferred bitrate — picks closest lower/higher automatically if missing")
+        self.audio_format = QComboBox()
+        self.audio_format.addItem("MP3 (USB)", True)
+        self.audio_format.addItem("Direct audio", False)
         self.res_label = QLabel("Resolution")
         self.resolution = QComboBox()
         self.resolution.addItems(["720p", "360p", "480p", "1080p"])
         self.resolution.setMinimumWidth(92)
         opts_row.addWidget(fmt_label)
         opts_row.addWidget(self.as_audio)
+        opts_row.addWidget(self.audio_bitrate)
+        opts_row.addWidget(self.audio_format)
+        opts_row.addSpacing(8)
         opts_row.addWidget(self.as_video)
-        opts_row.addSpacing(12)
         opts_row.addWidget(self.res_label)
         opts_row.addWidget(self.resolution)
         opts_row.addStretch()
@@ -446,6 +482,8 @@ class PlaylistPage(QWidget):
         is_video = self.as_video.isChecked()
         self.res_label.setEnabled(is_video)
         self.resolution.setEnabled(is_video)
+        self.audio_bitrate.setEnabled(not is_video)
+        self.audio_format.setEnabled(not is_video)
 
     def _on_url_changed(self, text: str) -> None:
         if text.strip() != self._loaded_url:
@@ -559,10 +597,14 @@ class AudioPage(QWidget):
         form.addRow("Quality", wrap)
         self.use_default = QCheckBox("Use default 128 kbps AAC stream")
         form.addRow("", self.use_default)
+        self.audio_format = QComboBox()
+        self.audio_format.addItem("MP3 (USB speaker compatible — 44.1 kHz stereo)", True)
+        self.audio_format.addItem("Direct audio (original M4A/WebM, no conversion)", False)
+        form.addRow("Output", self.audio_format)
         layout.addWidget(box)
 
         layout.addWidget(
-            _hint("Downloaded audio is converted to MP3 (192 kbps) using FFmpeg. Long files may take a moment.")
+            _hint("USB-compatible MP3 works on most speakers and car stereos. Direct audio skips conversion.")
         )
         layout.addStretch()
         scroll.setWidget(container)
@@ -765,6 +807,13 @@ class SettingsPage(QWidget):
         self.error_mode.addItem("Developer (detailed errors & retries)", "developer")
         self.error_mode.setMinimumHeight(32)
         form.addRow("Error display", self.error_mode)
+        self.compatible_names = QCheckBox(
+            "Use USB-compatible ASCII filenames (strips emojis & non-English characters)"
+        )
+        self.compatible_names.setToolTip(
+            "Off by default. Turn on for older USB speakers/car stereos that skip Unicode or emoji filenames."
+        )
+        form.addRow("Filenames", self.compatible_names)
         form.addRow("", _hint("Full technical logs are always saved to the log file below."))
         layout.addWidget(box)
 

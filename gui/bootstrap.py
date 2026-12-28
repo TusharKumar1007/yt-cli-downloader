@@ -84,8 +84,11 @@ def apply_cli_runtime_patches(output_dir: str | None = None) -> None:
 
 
 def setup_environment() -> logging.Logger:
+    import os
     import socket
 
+    # Silence harmless Qt font fallback warnings on Windows (e.g. Devanagari script scan)
+    os.environ.setdefault("QT_LOGGING_RULES", "qt.text.font.db.warning=false")
     # Prevent dead network sockets from hanging Cancel/Resume for minutes on disconnect
     if socket.getdefaulttimeout() is None:
         socket.setdefaulttimeout(12.0)

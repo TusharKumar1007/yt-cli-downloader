@@ -395,7 +395,7 @@ class WorkerAndGuiCancellationTests(unittest.TestCase):
                         "https://www.youtube.com/watch?v=33333333333",
                     ]
 
-                def fake_audio(url, idx, use_default, out):
+                def fake_audio(url, idx, use_default, out, **_kwargs):
                     calls.append(url)
                     window.jobs.cancel()
                     return {"title": "A1", "path": os.path.join(out, "A1.mp3")}
