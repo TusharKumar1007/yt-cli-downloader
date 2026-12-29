@@ -407,6 +407,55 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(tried, [251, 140])
         self.assertEqual(res["abr"], "128kbps")
 
+    def test_prefers_original_default_audio_track_over_auto_dubs(self):
+        from core.youtube import (
+            _filter_original_audio_streams,
+            _pick_audio_stream,
+            _pick_default_audio_from_query,
+        )
+
+        s_arabic_hi = MagicMock(
+            itag=140,
+            abr="128kbps",
+            mime_type="audio/mp4",
+            audio_track_name="Arabic",
+            is_default_audio_track=False,
+            is_sabr=False,
+        )
+        s_eng_low = MagicMock(
+            itag=139,
+            abr="48kbps",
+            mime_type="audio/mp4",
+            audio_track_name="English (US) original",
+            is_default_audio_track=True,
+            is_sabr=False,
+        )
+        s_eng_hi = MagicMock(
+            itag=140,
+            abr="128kbps",
+            mime_type="audio/mp4",
+            audio_track_name="English (US) original",
+            is_default_audio_track=True,
+            is_sabr=False,
+        )
+        s_single_lang = MagicMock(
+            itag=140,
+            abr="128kbps",
+            mime_type="audio/mp4",
+            audio_track_name=None,
+            is_default_audio_track=None,
+            is_sabr=False,
+        )
+
+        # Multi-language video: skips Arabic and picks highest-bitrate English original
+        self.assertEqual(_filter_original_audio_streams([s_arabic_hi, s_eng_low, s_eng_hi]), [s_eng_low, s_eng_hi])
+        self.assertIs(_pick_default_audio_from_query([s_arabic_hi, s_eng_low, s_eng_hi]), s_eng_hi)
+        self.assertIs(_pick_audio_stream([s_arabic_hi, s_eng_low, s_eng_hi], target_kbps=128), s_eng_hi)
+
+        # Single-language video without is_default_audio_track metadata still works unchanged
+        self.assertEqual(_filter_original_audio_streams([s_single_lang]), [s_single_lang])
+        self.assertIs(_pick_default_audio_from_query([s_single_lang]), s_single_lang)
+
     def test_batch_skips_failed_video_and_continues(self):
         from core.errors import DragonError
         from core.progress import JobContext

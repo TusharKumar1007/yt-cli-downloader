@@ -224,12 +224,50 @@ def get_available_resolutions(video_url: str, ctx: JobContext | None = None) -> 
         raise DragonError("Invalid Url") from exc
 
 
+def _filter_original_audio_streams(streams):
+    """Prefer the video's original/default audio track over YouTube auto-dubbed tracks."""
+    items = list(streams or [])
+    if not items:
+        return []
+    defaults = [s for s in items if getattr(s, "is_default_audio_track", False) is True]
+    if defaults:
+        return defaults
+    originals = [
+        s
+        for s in items
+        if "original" in str(getattr(s, "audio_track_name", "") or "").lower()
+    ]
+    if originals:
+        return originals
+    return items
+
+
+def _pick_default_audio_from_query(query):
+    """Pick the highest-bitrate original/default audio stream from a StreamQuery."""
+    if not query:
+        return None
+    try:
+        items = list(query)
+    except TypeError:
+        items = []
+    if items:
+        pool = _filter_original_audio_streams(items)
+        non_sabr = [s for s in pool if not _is_sabr_stream(s)]
+        candidates = non_sabr if non_sabr else pool
+        return max(candidates, key=lambda s: _parse_abr(getattr(s, "abr", None)))
+    return query.first()
+
+
 def list_audio_streams(url: str, ctx: JobContext | None = None) -> tuple[str, list[dict]]:
     ctx = ctx or JobContext()
     ctx.check()
     yt = YouTube(url, on_progress_callback=pytube_progress(ctx))
     ctx.check()
-    streams = yt.streams.filter(only_audio=True).order_by("abr").desc()
+    raw_streams = list(yt.streams.filter(only_audio=True).order_by("abr").desc())
+    # Show original/default tracks first (avoiding alphabetical auto-dubbed tracks like Arabic at index 1)
+    original_streams = _filter_original_audio_streams(raw_streams)
+    other_streams = [s for s in raw_streams if s not in original_streams]
+    streams = original_streams + other_streams
     title = sanitize_title(yt.title)
     items = []
     for idx, stream in enumerate(streams, start=1):
@@ -240,6 +278,8 @@ def list_audio_streams(url: str, ctx: JobContext | None = None) -> tuple[str, li
                 "mime": stream.mime_type,
                 "codec": stream.audio_codec,
                 "itag": stream.itag,
+                "track": getattr(stream, "audio_track_name", None) or "",
+                "is_default": bool(getattr(stream, "is_default_audio_track", False)),
             }
         )
     return title, items
@@ -278,6 +318,7 @@ def _pick_audio_stream(
         streams = [s for s in streams if getattr(s, "itag", None) not in exclude_itags]
     if not streams:
         return None
+    streams = _filter_original_audio_streams(streams)
     non_sabr = [s for s in streams if not _is_sabr_stream(s)]
     pool = non_sabr if non_sabr else streams
     if prefer_aac:
@@ -408,7 +449,9 @@ def download_audio(
             try:
                 yt = _make_youtube(url, ctx, client)
                 ctx.check()
-                audio_streams = list(yt.streams.filter(only_audio=True).order_by("abr").desc())
+                raw_audio = list(yt.streams.filter(only_audio=True).order_by("abr").desc())
+                orig_audio = _filter_original_audio_streams(raw_audio)
+                audio_streams = orig_audio + [s for s in raw_audio if s not in orig_audio]
                 ctx.check()
                 title = _format_output_title(yt.title, compatible_names=compatible_names, fallback="audio")
                 if not audio_streams:
@@ -519,15 +562,21 @@ def _pick_best_video_stream(yt: YouTube, requested_res: str, prefer_webm: bool =
         adaptive=True, mime_type=primary_mime, resolution=requested_res
     ).first()
     if prefer_webm:
-        audio_stream = yt.streams.filter(only_audio=True).order_by("abr").desc().first()
+        audio_stream = _pick_default_audio_from_query(
+            yt.streams.filter(only_audio=True).order_by("abr").desc()
+        )
     else:
-        audio_stream = yt.streams.filter(adaptive=True, mime_type="audio/mp4").first()
+        audio_stream = _pick_default_audio_from_query(
+            yt.streams.filter(adaptive=True, mime_type="audio/mp4")
+        )
     if video_stream and audio_stream:
         return video_stream, audio_stream, ""
 
-    # 2. Fallback audio: any audio-only stream (highest abr)
+    # 2. Fallback audio: any audio-only stream (prefer original/default, highest abr)
     if not audio_stream:
-        audio_stream = yt.streams.filter(only_audio=True).order_by("abr").desc().first()
+        audio_stream = _pick_default_audio_from_query(
+            yt.streams.filter(only_audio=True).order_by("abr").desc()
+        )
 
     # 3. Fallback video: strictly keep the requested resolution first (trying the other container
     #    before ever stepping down), then highest resolution <= requested (e.g. 1080p -> 720p -> 480p).

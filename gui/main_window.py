@@ -1111,8 +1111,11 @@ class MainWindow(QMainWindow):
             items = payload.get("items", [])
             self.audio.qualities.clear()
             for item in items:
+                track = f" — {item['track']}" if item.get("track") else ""
+                if item.get("is_default") and "original" not in track.lower():
+                    track = f"{track} (original)" if track else " (original)"
                 self.audio.qualities.addItem(
-                    f"{item['index']}. {item['abr']} - {item['mime']} - {item['codec']}",
+                    f"{item['index']}. {item['abr']} - {item['mime']} - {item['codec']}{track}",
                     item["index"],
                 )
             self.audio.set_preview(
