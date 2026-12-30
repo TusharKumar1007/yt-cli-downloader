@@ -499,8 +499,11 @@ class MainWindow(QMainWindow):
             if was_cancelled or job.cancel_event.is_set() or job.paused:
                 return
             if total > 0:
-                self.progress.setRange(0, 100)
-                self.progress.setValue(int(done * 100 / total))
+                if self.progress.maximum() != 100:
+                    self.progress.setRange(0, 100)
+                pct = max(0, min(100, int(done * 100 / total)))
+                if self.progress.value() != pct:
+                    self.progress.setValue(pct)
             self.statusBar().showMessage(extra or "Downloading…")
 
         def on_ended(j=job):

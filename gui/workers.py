@@ -22,7 +22,8 @@ logger = logging.getLogger("dragon")
 
 class WorkerSignals(QObject):
     log = Signal(str)
-    progress = Signal(int, int, str)
+    # Use `object` instead of `int` so files larger than 2 GB (32-bit signed int max) never overflow
+    progress = Signal(object, object, str)
     finished = Signal(object)
     failed = Signal(str)
     ended = Signal()

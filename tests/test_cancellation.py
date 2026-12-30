@@ -620,6 +620,32 @@ class WorkerAndGuiCancellationTests(unittest.TestCase):
                 window.close()
                 self._stop_patches()
 
+    def test_large_file_progress_no_overflow_and_throttled(self):
+        from gui.workers import WorkerSignals
+
+        # 16.4 GB (far exceeds 32-bit signed int max of 2,147,483,647)
+        total = 17_221_615_288
+        received = []
+        sig = WorkerSignals()
+        sig.progress.connect(lambda d, t, e: received.append((d, t, e)))
+        sig.progress.emit(total // 2, total, "50%")
+        self.app.processEvents()
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0], (total // 2, total, "50%"))
+
+        # Rapid chunk callbacks within 0.08s are throttled; final chunk always emits
+        emits = []
+        cb = pytube_progress(JobContext(progress=lambda d, t, e: emits.append((d, t, e))))
+        fake_stream = MagicMock(filesize=total)
+        with patch("core.progress.time.monotonic", side_effect=[10.0, 10.01, 10.02, 10.10, 10.11]):
+            cb(fake_stream, b"x", total - 1024)         # first chunk -> emits
+            cb(fake_stream, b"x", total - 2048)         # 0.01s -> throttled
+            cb(fake_stream, b"x", total - 3072)         # 0.02s -> throttled
+            cb(fake_stream, b"x", total - 4096)         # 0.10s -> emits
+            cb(fake_stream, b"x", 0)                    # done -> always emits
+        self.assertEqual(len(emits), 3)
+        self.assertEqual(emits[-1][0], total)
+
 
 if __name__ == "__main__":
     unittest.main()

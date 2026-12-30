@@ -73,7 +73,12 @@ class JobContext:
 
 
 def pytube_progress(ctx: JobContext):
-    state: dict[str, float | int | None] = {"start": None, "stream_id": None, "paused": 0.0}
+    state: dict[str, float | int | None] = {
+        "start": None,
+        "stream_id": None,
+        "paused": 0.0,
+        "last_emit": 0.0,
+    }
 
     def _on_progress(stream, chunk: bytes, bytes_remaining: int) -> None:
         waited = ctx.check()
@@ -81,14 +86,24 @@ def pytube_progress(ctx: JobContext):
         done = max(total - bytes_remaining, 0) if total else 0
         now = time.monotonic()
         stream_key = id(stream)
-        if state["stream_id"] != stream_key or state["start"] is None:
+        is_new_stream = state["stream_id"] != stream_key or state["start"] is None
+        if is_new_stream:
             state["stream_id"] = stream_key
             state["start"] = now
             state["paused"] = 0.0
+            state["last_emit"] = 0.0
         elif waited:
             state["paused"] = float(state["paused"] or 0.0) + waited
+
+        # Throttle cross-thread UI updates (~12 fps) so large 4K files never freeze Qt
+        is_done = bytes_remaining <= 0 or (total > 0 and done >= total)
+        last_emit = float(state["last_emit"] or 0.0)
+        if not is_new_stream and not is_done and not waited and (now - last_emit) < 0.08:
+            return
+        state["last_emit"] = now
+
         elapsed = (now - float(state["start"])) - float(state["paused"] or 0.0)
-        parts = [f"{bytes_remaining / 1_000_000:.2f} MB left"]
+        parts = [f"{bytes_remaining / (1024 * 1024):.2f} MB left"]
         if elapsed >= 0.25 and done > 0:
             speed = done / elapsed
             if speed > 0:
