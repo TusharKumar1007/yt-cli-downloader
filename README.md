@@ -4,6 +4,16 @@ A desktop and command-line YouTube downloader built with Python, `pytubefix`, `F
 
 Both the **GUI** (`python gui_app.py`) and the original **CLI** (`python main.py`) run independently and share the same `core/` backend.
 
+## Screenshots
+
+| Single Video (4K Fetch & Preview) | Live Download (Pause / Resume / Cancel) |
+| :---: | :---: |
+| ![Single video fetch preview](assets/screenshots/single-video.jpg) | ![Active download progress](assets/screenshots/downloading.jpg) |
+
+| Playlist (454 Videos with Titles & USB MP3) | Bookmarks (Save & Download Later) |
+| :---: | :---: |
+| ![Playlist tab with video selection](assets/screenshots/playlist.png) | ![Bookmarks tab](assets/screenshots/bookmarks.png) |
+
 ## Features
 
 - **Single video download** — choose between Blazing Fast (MP4) and High Quality (WebM) modes with resolution selection, rounded thumbnail preview cards (with channel name and duration), and pinned download actions.
@@ -28,7 +38,7 @@ Both the **GUI** (`python gui_app.py`) and the original **CLI** (`python main.py
 ├── cli/                   # Interactive CLI modules (incl. Tkinter file picker)
 ├── core/                  # Shared backend (YouTube, playlist, FFmpeg, progress, paths)
 ├── gui/                   # PySide6 desktop GUI
-├── assets/                # Application branding (dragon.ico, dragon.png, dragon.svg)
+├── assets/                # Application branding (dragon.ico, dragon.png, dragon.svg) & README screenshots
 ├── scripts/               # Icon helper (make_icon.py)
 ├── tests/                 # Unit & offscreen Qt tests
 ├── requirements.txt       # Shared / CLI dependencies
